@@ -1,5 +1,6 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityTextInput as TextInput, SessionActivity } from './sessionActivity';
+import { useContext, useRef, useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import type { Vehicle } from './cloudRegister';
 import {
@@ -35,10 +36,11 @@ export function Panel({ title, onClose, children, compact = false }: {
 export function Choice({ label, selected, disabled, destructive, onPress }: {
   label: string; selected?: boolean; disabled?: boolean; destructive?: boolean; onPress: () => void;
 }) {
+  const activity = useContext(SessionActivity);
   return (
     <Pressable
       accessibilityRole="button" accessibilityState={{ selected, disabled }}
-      disabled={disabled} onPress={onPress}
+      disabled={disabled} onPress={() => { activity(); onPress(); }}
       style={[styles.choice, selected && styles.selected, disabled && styles.disabled]}
     >
       <Text style={[styles.choiceText, destructive && styles.error]}>{label}</Text>

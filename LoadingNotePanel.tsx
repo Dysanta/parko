@@ -1,7 +1,8 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportLoadingRelease } from './billingDocument';

@@ -7,6 +7,7 @@ import type { Vehicle } from './cloudRegister';
 import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { serializeReportCsv } from './reportData';
 import { COLORS } from './theme';
+import { formatEntryDocumentNumber, type EntryDocument } from './entryDocuments';
 
 function escapeHtml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -97,6 +98,22 @@ export function exportExitReport(day: string, vehicles: Vehicle[]) {
     <p>${PROVIDER} · ${escapeHtml(day)} · ${vehicles.length} véhicule(s)</p>
     <table><thead><tr><th>N° bon de chargement</th><th>Immatriculation</th><th>Marque / modèle</th>
     <th>Allée / zone</th><th>N° de clé</th></tr></thead><tbody>${rows}</tbody></table>`));
+}
+
+export function exportEntryDocument(document: EntryDocument, copy: boolean) {
+  const number = formatEntryDocumentNumber(document.number);
+  const title = `Bon d’entrée n° ${number}`;
+  const rows = document.rows.map((row) => tableRow([
+    row.plate, row.makeModel ?? '—', row.aisle ?? '—', row.keyNumber ?? '—',
+    row.entryTimeKnown === false ? `${row.enteredAt.slice(0, 10)} · Heure inconnue`
+      : new Date(row.enteredAt).toLocaleString('fr-FR'),
+  ])).join('');
+  return exportPrintable(printableHtml(title, `
+    <h1>${escapeHtml(title)}${copy ? ' · Copie' : ''}</h1>
+    <p>${escapeHtml(document.parkingName)} · ${document.kind === 'batch' ? 'Bon de lot' : 'Bon individuel'} · ${document.rows.length} véhicule(s)</p>
+    <p>Émis le ${escapeHtml(new Date(document.issuedAt).toLocaleString('fr-FR'))}${document.issuedBy ? ` par ${escapeHtml(document.issuedBy)}` : ''}</p>
+    <table><thead><tr><th>Immatriculation</th><th>Marque / modèle</th><th>Allée / zone</th><th>N° de clé</th>
+    <th>Date et heure d’entrée</th></tr></thead><tbody>${rows}</tbody></table>`));
 }
 
 export function exportLoadingRelease(document: ReleaseDocument) {

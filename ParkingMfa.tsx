@@ -1,5 +1,6 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { encode } from 'js-base64';
 import type { SupabaseClient } from '@supabase/supabase-js';

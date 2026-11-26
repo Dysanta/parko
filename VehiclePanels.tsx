@@ -1,5 +1,6 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportExitReport } from './billingDocument';

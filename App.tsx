@@ -7,7 +7,7 @@ import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,7 +19,6 @@ import {
   Share,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -57,6 +56,8 @@ import { DeletionAuditPanel } from './DeletionAuditPanel';
 import { registerMode } from './registerEnvironment';
 import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
 import type { EntryPhoto, EntryPhotoKind, EntryPhotos } from './entryOcr';
+import { ActivityTextInput as TextInput, SessionActivity, useIdleSession } from './sessionActivity';
+import { EntryDocumentPanel } from './EntryDocumentPanel';
 
 type VehicleFilter = 'active' | 'history';
 const WORKSPACE_TABS = [
@@ -134,6 +135,12 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { auth } = cloud.client;
+  const expireSession = useCallback(() => {
+    setSession(null);
+    setError('Session fermée après une heure d’inactivité. Reconnecte-toi pour continuer.');
+    void auth.signOut({ scope: 'local' }).catch(() => {});
+  }, [auth]);
+  const idle = useIdleSession(session, cloud.parkingId, expireSession);
 
   useEffect(() => {
     const { data: { subscription } } = auth.onAuthStateChange((_event, nextSession) => {
@@ -178,8 +185,10 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
     }
   }
 
-  if (session) {
-    return <AuthenticatedParking key={session.user.id} user={session.user} cloud={cloud} onSignOut={() => void signOut()} />;
+  if (session && idle.ready) {
+    return <SessionActivity.Provider value={idle.recordActivity}>
+      <AuthenticatedParking key={session.user.id} user={session.user} cloud={cloud} onSignOut={() => void signOut()} />
+    </SessionActivity.Provider>;
   }
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -187,7 +196,7 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
       <KeyboardViewport style={styles.screen}>
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
           <ParkBrand large />
-          {session === undefined ? <ActivityIndicator color={COLORS.ink} /> : (
+          {session !== null ? <ActivityIndicator color={COLORS.ink} /> : (
             <>
               <Text style={styles.modalTitle}>Connexion agent</Text>
               <TextInput
@@ -296,6 +305,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [entryDetails, setEntryDetails] = useState(() => detailsForm());
   const [detailVisitId, setDetailVisitId] = useState<string | null>(null);
   const [showExitReport, setShowExitReport] = useState(false);
+  const [showEntryDocuments, setShowEntryDocuments] = useState(false);
   const [documentPanel, setDocumentPanel] = useState<'loading' | 'release' | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -787,7 +797,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <KeyboardViewport style={styles.screen} hideAccessibility={Platform.OS === 'android' &&
-        Boolean(isAddingVehicle || showProfile || showDeletionAudit || showStatement || billingVisit || detailVisit || showExitReport || documentPanel)}>
+        Boolean(isAddingVehicle || showProfile || showDeletionAudit || showStatement || billingVisit || detailVisit ||
+          showExitReport || showEntryDocuments || documentPanel)}>
         <View style={styles.header}>
           <ParkBrand />
           {profile && <ProfileButton profile={profile} onPress={() => setShowProfile(true)} />}
@@ -832,6 +843,10 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               <Pressable accessibilityRole="button" disabled={!canEdit}
                 onPress={() => setDocumentPanel('loading')} style={[styles.exitButton, styles.actionButton]}>
                 <Text style={styles.exitButtonText}>Bon de chargement</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button"
+                onPress={() => setShowEntryDocuments(true)} style={[styles.exitButton, styles.actionButton]}>
+                <Text style={styles.exitButtonText}>Bons d’entrée</Text>
               </Pressable>
               <Pressable accessibilityRole="button"
                 onPress={() => setDocumentPanel('release')} style={[styles.exitButton, styles.actionButton]}>
@@ -1014,6 +1029,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       {showExitReport && (
         <ExitReportPanel vehicles={historyVehicles} asOf={now} onClose={() => setShowExitReport(false)} />
       )}
+      {showEntryDocuments && <EntryDocumentPanel vehicles={vehicles} cloud={cloud} canIssue={canEdit}
+        onClose={() => setShowEntryDocuments(false)} />}
       {documentPanel && (
         <LoadingNotePanel key={documentPanel} vehicles={vehicles} cloud={cloud} lookup={documentPanel === 'release'}
           canConfirm={canEdit} canManage={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
