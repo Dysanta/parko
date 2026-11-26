@@ -136,6 +136,15 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     setManual(true);
   }
 
+  function removeVehicleFromDraft(plate: string) {
+    setNote((current) => {
+      if (!current) return current;
+      const vehicles = current.vehicles.filter((vehicle) => vehicle.plate !== plate);
+      return { ...current, vehicles, announcedCount: String(vehicles.length) };
+    });
+    setError(null);
+  }
+
   async function save() {
     if (!note || conflict) return;
     const frenchDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(note.pickupDate.trim());
@@ -286,12 +295,17 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
           {!document && !manual && Number(note.announcedCount) !== note.vehicles.length && (
             <Text style={styles.error}>Le nombre à transporter diffère du nombre de véhicules du bon.</Text>
           )}
+          {!document && matches.some(({ removable }) => removable) && (
+            <Text style={styles.detail}>
+              Retirer un véhicule l’enlève uniquement du bon en préparation. Sa fiche reste dans le registre et le nombre à transporter est ajusté.
+            </Text>
+          )}
           {document ? document.rows.map((row) => (
             <View key={row.plate} style={styles.row}>
               <Text style={styles.heading}>{row.plate} · {row.makeModel}</Text>
               <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text>
             </View>
-          )) : matches.map(({ vehicle, row, error: issue }) => (
+          )) : matches.map(({ vehicle, row, error: issue, removable }) => (
             <View key={vehicle.plate} style={styles.row}>
               <Text style={styles.heading}>{vehicle.plate} · {vehicle.makeModel}</Text>
               {manual && (
@@ -301,8 +315,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
                     vehicles: note.vehicles.map((item) => item.plate === vehicle.plate ? { ...item, makeModel } : item),
                   })} />
               )}
-              {row ? <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text>
-                : <Text style={styles.error}>{issue}</Text>}
+              {row ? <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text> : <>
+                <Text style={styles.error}>{issue}</Text>
+                {removable && <Choice label={`Retirer ${vehicle.plate} du bon`} disabled={busy}
+                  onPress={() => removeVehicleFromDraft(vehicle.plate)} />}
+              </>}
             </View>
           ))}
           {readyDocument ? (

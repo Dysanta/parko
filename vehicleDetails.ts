@@ -1,5 +1,5 @@
 export const DEFAULT_CAPACITY = 200;
-export const AISLES = 'ABCDEFGHIJKLMNOPQRST'.split('');
+export const AISLES = ['A', 'B', 'C'];
 
 export type VehicleDetails = {
   keyNumber?: string | null;

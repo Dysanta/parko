@@ -52,7 +52,13 @@ export function matchLoadingNote(note: LoadingNote, registry: ReadonlyMap<string
     const matches = assigned.length ? assigned : samePlate.filter((visit) => !visit.exitAt && !visit.loadingNote);
     const [match] = matches;
     if (matches.length > 1) return { vehicle, error: 'Plusieurs séjours correspondent à ce bon.' };
-    if (!match) return { vehicle, error: 'Véhicule absent ou déjà affecté à un autre bon.' };
+    if (!match) {
+      const presentVisits = samePlate.filter((visit) => !visit.exitAt);
+      const error = samePlate.length === 0 ? 'Véhicule jamais entré dans le registre.'
+        : presentVisits.length === 0 ? 'Véhicule déjà sorti du parking.'
+          : 'Véhicule déjà associé à un autre bon de sortie.';
+      return { vehicle, error, removable: true };
+    }
     if (!match.aisle || !match.keyNumber) return { vehicle, error: 'Allée ou numéro de clé à compléter.' };
     return { vehicle, row: { ...vehicle, aisle: match.aisle, keyNumber: match.keyNumber, visitId: match.id } };
   });
