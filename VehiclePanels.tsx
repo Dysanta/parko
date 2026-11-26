@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
@@ -6,18 +6,21 @@ import { exportExitReport } from './billingDocument';
 import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, normalizeReference, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
+import type { EntryPhotoKind } from './entryOcr';
 
-export function VehicleDetailsFields({ value, onChange, disabled, includeNote }: {
+export function VehicleDetailsFields({ value, onChange, disabled, includeNote, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean;
+  keyInput?: Ref<ComponentRef<typeof TextInput>>; keyActions?: ReactNode;
 }) {
   return (
     <View style={styles.fields}>
       <Text style={styles.label}>N° de clé</Text>
       <TextInput
-        accessibilityLabel="N° de clé" value={value.keyNumber} editable={!disabled} autoCapitalize="characters"
+        ref={keyInput} accessibilityLabel="N° de clé" value={value.keyNumber} editable={!disabled} autoCapitalize="characters"
         autoCorrect={false} maxLength={32} onChangeText={(keyNumber) => onChange({ ...value, keyNumber })}
         placeholder="Ex. 007" style={styles.input}
       />
+      {keyActions}
       <Text style={styles.label}>Allée / zone</Text>
       <View style={styles.aisles}>
         {AISLES.map((aisle) => (
@@ -59,24 +62,26 @@ function LoadingNoteInput({ value, editable, onChange }: {
   );
 }
 
-export function EditVehiclePanel({ visit, onSave, onClose }: {
-  visit: Vehicle; onSave: (details: DetailsForm) => Promise<void>; onClose: () => void;
+export function EditVehiclePanel({ visit, onSave, onRemove, onClose }: {
+  visit: Vehicle; onSave: (details: DetailsForm) => Promise<void>;
+  onRemove?: (action: 'entry' | EntryPhotoKind) => Promise<void>; onClose: () => void;
 }) {
   const [value, setValue] = useState(() => detailsForm(visit));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [removal, setRemoval] = useState<'entry' | EntryPhotoKind | null>(null);
+  const [photoRemoved, setPhotoRemoved] = useState(false);
   const working = useRef(false);
 
-  async function save() {
+  async function run(operation: () => Promise<void>, failure: string) {
     if (working.current) return;
     working.current = true;
     setBusy(true);
     setError('');
     try {
-      await onSave(value);
-      onClose();
+      await operation();
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Enregistrement impossible.');
+      setError(problem instanceof Error ? problem.message : failure);
     } finally {
       working.current = false;
       setBusy(false);
@@ -85,9 +90,47 @@ export function EditVehiclePanel({ visit, onSave, onClose }: {
 
   return (
     <Panel title={`Fiche · ${visit.plate}`} onClose={() => { if (!working.current) onClose(); }}>
-      <VehicleDetailsFields value={value} onChange={setValue} disabled={busy} includeNote />
+      <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-      <Choice label="Enregistrer la fiche" onPress={() => void save()} disabled={busy} selected />
+      <Choice label="Enregistrer la fiche" disabled={busy || !!removal} selected onPress={() => void run(async () => {
+        await onSave(value);
+        onClose();
+      }, 'Enregistrement impossible.')} />
+      {photoRemoved && <Text accessibilityLiveRegion="polite">Photo supprimée.</Text>}
+      {onRemove && (removal ? <>
+        <Text style={styles.label}>{removal === 'entry'
+          ? `Supprimer définitivement l’entrée de ${visit.plate} ? Elle sera retirée du registre et des rapports.`
+          : `Supprimer définitivement la photo ${removal === 'key' ? 'du numéro de clé' : 'de la plaque'} de ${visit.plate} ?`}</Text>
+        <Choice label="Confirmer la suppression" destructive disabled={busy} onPress={() => void run(async () => {
+          await onRemove(removal);
+          if (removal === 'entry') onClose();
+          else {
+            setRemoval(null);
+            setPhotoRemoved(true);
+          }
+        }, 'Suppression impossible.')} />
+        <Choice label="Annuler la suppression" disabled={busy} onPress={() => {
+          setRemoval(null);
+          setError('');
+        }} />
+      </> : <>
+        {(visit.photoUri || visit.expectsPhoto) && (
+          <Choice label="Supprimer la photo de la plaque" destructive disabled={busy} onPress={() => {
+            setError('');
+            setRemoval('plate');
+          }} />
+        )}
+        {(visit.keyPhotoUri || visit.expectsKeyPhoto) && (
+          <Choice label="Supprimer la photo du numéro de clé" destructive disabled={busy} onPress={() => {
+            setError('');
+            setRemoval('key');
+          }} />
+        )}
+        <Choice label="Supprimer l’entrée" destructive disabled={busy} onPress={() => {
+          setError('');
+          setRemoval('entry');
+        }} />
+      </>)}
     </Panel>
   );
 }

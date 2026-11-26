@@ -72,3 +72,24 @@ test('archives overlapping older data and validates the pickup time against the 
   assert.equal(pickedUp[0].exitAt, '2026-11-01T09:00:00.000Z');
   assert.equal(pickedUp[0].loadingNote, note.reference);
 });
+
+test('deletes an unvalidated release without reusing its number and preserves confirmed pickups', async () => {
+  const {
+    issueReleaseDocument, deleteReleaseDocument, readReleaseDocument, assertLocalVisitNotReserved,
+    applyLocalRelease, note, storage, registry,
+  } = localReleaseFixture();
+  const first = await issueReleaseDocument(note);
+  await assert.rejects(assertLocalVisitNotReserved(registry[0].id), /000001/);
+  await deleteReleaseDocument(first.number);
+  await deleteReleaseDocument(first.number);
+  assert.equal(await readReleaseDocument(first.number), undefined);
+  await assertLocalVisitNotReserved(registry[0].id);
+  assert.equal(JSON.parse(storage.get('@stationnement/vehicles'))[0].exitAt, null);
+
+  const second = await issueReleaseDocument(note);
+  assert.equal(second.number, first.number + 1);
+  const pickedUp = applyLocalRelease(second, registry, Date.parse('2026-11-01T09:00:00Z'), [second]);
+  storage.set('@stationnement/vehicles', JSON.stringify(pickedUp));
+  await assert.rejects(deleteReleaseDocument(second.number), /déjà validé/);
+  assert.ok(await readReleaseDocument(second.number));
+});

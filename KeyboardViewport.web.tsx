@@ -36,6 +36,7 @@ export function KeyboardViewport({ children, style, modal = false }: KeyboardVie
     const content = contentRef.current;
     if (!viewport || !container || !content) return;
     let scheduled = 0;
+    let shouldReveal = false;
 
     function update() {
       if (!viewport || !container || !content) return;
@@ -44,7 +45,10 @@ export function KeyboardViewport({ children, style, modal = false }: KeyboardVie
       const bottom = viewport.offsetTop + viewport.height;
       content.style.top = `${Math.max(0, viewport.offsetTop - top)}px`;
       content.style.bottom = `${Math.max(0, top + container.clientHeight - bottom)}px`;
-      revealFocusedField(content);
+      if (shouldReveal) {
+        shouldReveal = false;
+        revealFocusedField(content);
+      }
     }
 
     function schedule() {
@@ -52,17 +56,22 @@ export function KeyboardViewport({ children, style, modal = false }: KeyboardVie
       scheduled = requestAnimationFrame(update);
     }
 
+    function scheduleReveal() {
+      shouldReveal = true;
+      schedule();
+    }
+
     schedule();
-    viewport.addEventListener('resize', schedule);
+    viewport.addEventListener('resize', scheduleReveal);
     viewport.addEventListener('scroll', schedule);
-    window.addEventListener('resize', schedule);
-    container.addEventListener('focusin', schedule);
+    window.addEventListener('resize', scheduleReveal);
+    container.addEventListener('focusin', scheduleReveal);
     return () => {
       cancelAnimationFrame(scheduled);
-      viewport.removeEventListener('resize', schedule);
+      viewport.removeEventListener('resize', scheduleReveal);
       viewport.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-      container.removeEventListener('focusin', schedule);
+      window.removeEventListener('resize', scheduleReveal);
+      container.removeEventListener('focusin', scheduleReveal);
     };
   }, [modal]);
 

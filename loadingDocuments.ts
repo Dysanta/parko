@@ -8,6 +8,7 @@ import { loadLocalRegister, withLocalRegisterWrite } from './localRegister';
 import { registerStorageKey } from './registerEnvironment';
 
 const documentKey = registerStorageKey('@stationnement/exit-documents');
+const releaseSequenceKey = registerStorageKey('@stationnement/exit-document-sequence');
 const reservationVersionKey = registerStorageKey('@stationnement/exit-reservations-v1');
 const releasePageSize = 25;
 let releaseWrite = Promise.resolve();
@@ -24,6 +25,12 @@ export function withLocalReleaseWrite<T>(write: () => Promise<T>) {
 async function localDocuments() {
   const stored = await AsyncStorage.getItem(documentKey);
   return stored ? JSON.parse(stored) as ReleaseDocument[] : [];
+}
+
+async function latestLocalReleaseNumber(documents: ReleaseDocument[]) {
+  const saved = Number(await AsyncStorage.getItem(releaseSequenceKey));
+  const lastRemoved = Number.isSafeInteger(saved) && saved > 0 ? saved : 0;
+  return documents.reduce((max, item) => Math.max(max, item.number), lastRemoved);
 }
 
 async function migrateLocalDocuments() {
@@ -142,10 +149,33 @@ export async function cancelReleaseDocument(document: ReleaseDocument, cloud?: C
   return cancelled;
 }
 
-export async function assertLocalVisitNotReserved(visitId: string) {
+export async function deleteReleaseDocument(number: number, cloud?: CloudRegister) {
+  if (cloud) {
+    const { error } = await cloud.client.rpc('delete_parking_exit_document', {
+      target_parking: cloud.parkingId, release_number: number,
+    });
+    if (error?.code === 'PGRST202') throw new Error('Applique la migration Supabase 012 pour supprimer un bon.');
+    if (error) throw new Error(error.message);
+    return;
+  }
+  await withLocalReleaseWrite(async () => {
+    const documents = await migrateLocalDocuments();
+    const document = documents.find((item) => item.number === number);
+    if (!document) return;
+    const { vehicles } = await withLocalRegisterWrite(loadLocalRegister);
+    if (document.confirmedAt || releaseConfirmationDate(document, new Map(vehicles.map((visit) => [visit.id, visit])))) {
+      throw new Error('Cet enlèvement est déjà validé.');
+    }
+    // Persist the high-water mark before deleting a document so its number cannot be reissued.
+    await AsyncStorage.setItem(releaseSequenceKey, String(await latestLocalReleaseNumber(documents)));
+    await AsyncStorage.setItem(documentKey, JSON.stringify(documents.filter((item) => item.number !== number)));
+  });
+}
+
+export async function assertLocalVisitNotReserved(visitId: string, operation = 'de changer la clé, l’allée ou le bon associé') {
   const reservation = (await localDocuments()).find((document) => !document.cancelledAt &&
     document.rows.some((row) => row.visitId === visitId));
-  if (reservation) throw new Error(`Annule le bon de sortie n° ${formatReleaseNumber(reservation.number)} avant de changer la clé, l’allée ou le bon associé.`);
+  if (reservation) throw new Error(`Annule le bon de sortie n° ${formatReleaseNumber(reservation.number)} avant ${operation}.`);
 }
 
 export function applyLocalRelease(document: ReleaseDocument, registry: Vehicle[], now: number, documents: ReleaseDocument[]) {
@@ -214,7 +244,7 @@ async function issueLocalRelease(note: LoadingNote, registry: Vehicle[]) {
   const { reference, lot, pickupDate, pickupLocation, transport } = note;
   const document = {
     reference, lot, pickupDate, pickupLocation, transport, rows,
-    number: documents.reduce((max, item) => Math.max(max, item.number), 0) + 1,
+    number: (await latestLocalReleaseNumber(documents)) + 1,
   };
   await AsyncStorage.setItem(documentKey, JSON.stringify([...documents, document]));
   return document;

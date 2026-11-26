@@ -5,12 +5,14 @@ import { Platform } from 'react-native';
 import type { ServiceKind, VisitBilling, VisitService } from './billing';
 import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
+import type { EntryPhotoKind } from './entryOcr';
 
 export type Vehicle = VehicleDetails & {
   id: string;
   plate: string;
   entryAt: string;
   photoUri: string | null;
+  keyPhotoUri?: string | null;
   exitAt: string | null;
   billing?: VisitBilling;
   entryTimeKnown?: boolean;
@@ -18,6 +20,8 @@ export type Vehicle = VehicleDetails & {
   entryAgentId?: string | null;
   exitAgentId?: string | null;
   hasPhoto?: boolean;
+  expectsPhoto?: boolean;
+  expectsKeyPhoto?: boolean;
 };
 
 type VisitRow = {
@@ -26,6 +30,7 @@ type VisitRow = {
   entered_at: string;
   exited_at: string | null;
   expects_photo: boolean;
+  expects_key_photo: boolean;
   key_number: string | null;
   aisle: string | null;
   make_model: string | null;
@@ -62,6 +67,10 @@ export async function readCloudAccess({ client, parkingId }: CloudRegister, sign
 }
 
 const bucket = 'parko-plates';
+
+export function entryPhotoPath(parkingId: string, id: string, kind: EntryPhotoKind) {
+  return `${parkingId}/${id}${kind === 'key' ? '-key' : ''}`;
+}
 const projectUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 const parkingId = process.env.EXPO_PUBLIC_PARKING_ID;
@@ -104,12 +113,15 @@ export async function readCloudRegister(
   const pageSize = 250;
   for (let offset = 0; ; offset += pageSize) {
     const page = await client.from('parking_visits')
-      .select('id,plate,entered_at,exited_at,expects_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known')
+      .select('id,plate,entered_at,exited_at,expects_photo,expects_key_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known')
       .eq('parking_id', parkingId)
       .order('entered_at', { ascending: false })
       .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
       .abortSignal(signal);
+    if (page.error?.code === '42703' && page.error.message.includes('expects_key_photo')) {
+      throw new Error('Applique la migration Supabase 014 pour accéder aux photos des clés.');
+    }
     if (page.error) throw new Error(page.error.message);
     visits.push(...page.data);
     if (page.data.length < pageSize) break;
@@ -119,8 +131,10 @@ export async function readCloudRegister(
   for (const [key, photo] of photoCache) {
     if (photo.expiresAt <= now) photoCache.delete(key);
   }
-  const missingPhotos = visits.filter((visit) => visit.expects_photo)
-    .map((visit) => `${parkingId}/${visit.id}`)
+  const missingPhotos = visits.flatMap((visit) => [
+    ...(visit.expects_photo ? [entryPhotoPath(parkingId, visit.id, 'plate')] : []),
+    ...(visit.expects_key_photo ? [entryPhotoPath(parkingId, visit.id, 'key')] : []),
+  ])
     .filter((key) => !photoCache.has(key));
   for (let offset = 0; offset < missingPhotos.length; offset += pageSize) {
     if (signal.aborted) break;
@@ -144,7 +158,10 @@ export async function readCloudRegister(
     loadingNote: visit.loading_note,
     entryTimeKnown: visit.entered_time_known,
     exitTimeKnown: visit.exited_time_known,
-    photoUri: visit.expects_photo ? photoCache.get(`${parkingId}/${visit.id}`)?.uri ?? null : null,
+    expectsPhoto: visit.expects_photo,
+    expectsKeyPhoto: visit.expects_key_photo,
+    photoUri: visit.expects_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'plate'))?.uri ?? null : null,
+    keyPhotoUri: visit.expects_key_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'key'))?.uri ?? null : null,
   }));
   return { vehicles, dedicatedCapacity: access.data.dedicated_capacity };
 }
@@ -207,13 +224,14 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
     visit_id: vehicle.id,
     plate_text: vehicle.plate,
     with_photo: vehicle.photoUri !== null,
+    with_key_photo: !!vehicle.keyPhotoUri,
     key_text: vehicle.keyNumber,
     aisle_text: vehicle.aisle,
     model_text: vehicle.makeModel ?? null,
     device_at: vehicle.entryAt,
   });
   if (error?.code === 'PGRST202') {
-    throw new Error('Applique la migration Supabase 010 pour partager les entrées avec l’heure de l’appareil.');
+    throw new Error('Applique la migration Supabase 014 pour enregistrer les entrées avec les photos de clé.');
   }
   if (error?.code === '23505' && error.message.includes('parking_visits_active_key')) {
     throw new Error('Ce numéro de clé est déjà affecté à un véhicule présent.');
@@ -221,21 +239,23 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
   if (error?.code === '23505') throw new Error('Cette plaque est déjà enregistrée dans le parking.');
   if (error) throw new Error(error.message);
 
-  if (vehicle.photoUri) {
+  async function uploadPhoto(uri: string | null | undefined, kind: EntryPhotoKind) {
+    if (!uri) return true;
     try {
-      const image = Platform.OS === 'web' ? await fetch(vehicle.photoUri) : new File(vehicle.photoUri);
+      const image = Platform.OS === 'web' ? await fetch(uri) : new File(uri);
       const contentType = image instanceof File ? image.type : image.headers.get('Content-Type');
       const upload = await client.storage.from(bucket).upload(
-        `${parkingId}/${vehicle.id}`,
+        entryPhotoPath(parkingId, vehicle.id, kind),
         await image.arrayBuffer(),
         { contentType: contentType || 'image/jpeg' },
       );
-      if (upload.error) return false;
+      return !upload.error;
     } catch {
       return false;
     }
   }
-  return true;
+  const photos = await Promise.all([uploadPhoto(vehicle.photoUri, 'plate'), uploadPhoto(vehicle.keyPhotoUri, 'key')]);
+  return photos.every(Boolean);
 }
 
 export async function saveCloudVisitDetails({ client, parkingId }: CloudRegister, id: string, details: VehicleDetails) {
@@ -245,5 +265,22 @@ export async function saveCloudVisitDetails({ client, parkingId }: CloudRegister
     model_text: details.makeModel ?? null, note_text: details.loadingNote ?? null,
   });
   if (error?.code === '23505') throw new Error('Ce numéro de clé est déjà affecté à un véhicule présent.');
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteCloudEntry({ client, parkingId }: CloudRegister, id: string) {
+  const { error } = await client.rpc('delete_parking_entry', { target_parking: parkingId, target_visit: id });
+  if (error?.code === 'PGRST202') throw new Error('Applique la migration Supabase 012 pour supprimer une entrée.');
+  if (error) throw new Error(error.message);
+}
+
+export async function removeCloudEntryPhoto({ client, parkingId }: CloudRegister, id: string, kind: EntryPhotoKind) {
+  const params = { target_parking: parkingId, target_visit: id, photo_kind: kind };
+  const { error: requestError } = await client.rpc('prepare_parking_entry_photo_deletion', params);
+  if (requestError?.code === 'PGRST202') throw new Error('Applique la migration Supabase 014 pour supprimer une photo.');
+  if (requestError) throw new Error(requestError.message);
+  const { error: storageError } = await client.storage.from(bucket).remove([entryPhotoPath(parkingId, id, kind)]);
+  if (storageError) throw new Error(storageError.message);
+  const { error } = await client.rpc('clear_parking_entry_photo', params);
   if (error) throw new Error(error.message);
 }

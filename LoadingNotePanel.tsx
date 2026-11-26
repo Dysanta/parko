@@ -6,7 +6,7 @@ import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportLoadingRelease } from './billingDocument';
 import type { CloudRegister, Vehicle } from './cloudRegister';
-import { cancelReleaseDocument, issueReleaseDocument, listReleaseDocuments, readReleaseDocument } from './loadingDocuments';
+import { cancelReleaseDocument, deleteReleaseDocument, issueReleaseDocument, listReleaseDocuments, readReleaseDocument } from './loadingDocuments';
 import { formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
 import { normalizeReference, validLoadingNote } from './vehicleDetails';
 import { COLORS } from './theme';
@@ -22,8 +22,8 @@ const fields = [
   { key: 'pickupDate', label: 'Date d’enlèvement', max: 10 },
 ] as const;
 
-export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCancel, onClose, onConfirm, onCreate }: {
-  vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canCancel: boolean; onClose: () => void;
+export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManage, onClose, onConfirm, onCreate }: {
+  vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canManage: boolean; onClose: () => void;
   onConfirm: (document: ReleaseDocument) => Promise<string | undefined>;
   onCreate: () => void;
 }) {
@@ -35,7 +35,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   const [manual, setManual] = useState(false);
   const [search, setSearch] = useState('');
   const [numberInput, setNumberInput] = useState('');
-  const [askingCancellation, setAskingCancellation] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'cancel' | 'delete' | null>(null);
+  const [deletedNumber, setDeletedNumber] = useState<number | null>(null);
   const working = useRef(false);
   const visits = useMemo(() => new Map(vehicles.map((visit) => [visit.id, visit])), [vehicles]);
   const plates = useMemo(() => indexVisitsByPlate(vehicles), [vehicles]);
@@ -48,7 +49,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   ) : [];
   const readyDocument = document?.pickupLocation && !document.cancelledAt ? document : null;
   const confirmedAt = document && releaseConfirmationDate(document, visits);
-  const confirmationDisabled = busy || !canConfirm || !!confirmedAt || !!document?.cancelledAt || askingCancellation;
+  const confirmationDisabled = busy || !canConfirm || !!confirmedAt || !!document?.cancelledAt || !!pendingAction;
   const number = Number(numberInput.trim());
   const validNumber = /^\d{1,10}$/.test(numberInput.trim()) && number > 0 && number <= 2147483647;
 
@@ -73,7 +74,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     const asset = selected.assets[0];
     setNote(null);
     setDocument(null);
-    setAskingCancellation(false);
+    setPendingAction(null);
+    setDeletedNumber(null);
     setConflict(false);
     setManual(false);
     setSearch('');
@@ -93,7 +95,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   }
 
   function showDocument(saved: ReleaseDocument, fallbackLocation = '') {
-    setAskingCancellation(false);
+    setPendingAction(null);
+    setDeletedNumber(null);
     setNote({
       reference: saved.reference, lot: saved.lot, transport: saved.transport,
       pickupDate: saved.pickupDate, pickupLocation: saved.pickupLocation ?? fallbackLocation,
@@ -124,7 +127,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
       pickupDate: billingDate(Date.now()), announcedCount: '0', vehicles: [],
     });
     setDocument(null);
-    setAskingCancellation(false);
+    setPendingAction(null);
+    setDeletedNumber(null);
     setConflict(false);
     setError(null);
     setSearch('');
@@ -167,6 +171,9 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
 
   return (
     <Panel title={lookup ? 'Bon de sortie' : 'Bon de chargement'} onClose={() => { if (!working.current) onClose(); }}>
+      {deletedNumber !== null && (
+        <Text style={styles.detail} accessibilityLiveRegion="polite">Bon n° {formatReleaseNumber(deletedNumber)} supprimé.</Text>
+      )}
       {lookup ? (
         document ? (
           <Choice label="Retour aux bons" disabled={busy} onPress={() => {
@@ -174,6 +181,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
             setNote(null);
             setNumberInput('');
             setError(null);
+            setPendingAction(null);
           }} />
         ) : <>
           <Choice label="Créer un bon de sortie" disabled={busy || !canConfirm} onPress={onCreate} selected />
@@ -210,15 +218,32 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
           <Text style={styles.detail}>{confirmedAt
             ? `Enlèvement validé le ${new Date(confirmedAt).toLocaleString('fr-FR')}`
             : `Coche la case à l’enlèvement des ${document.rows.length} véhicule(s) du bon.`}</Text>
-            {canCancel && !confirmedAt && (askingCancellation ? (
-              <>
-                <Text style={styles.detail}>Les véhicules resteront présents et pourront être ajoutés à un nouveau bon.</Text>
-                <Choice label="Confirmer l’annulation du bon" disabled={busy || !canConfirm}
-                  onPress={() => void run(async () => showDocument(await cancelReleaseDocument(document, cloud)))} />
-                <Choice label="Garder le bon" disabled={busy} onPress={() => setAskingCancellation(false)} />
-              </>
-            ) : <Choice label="Annuler ce bon" disabled={busy || !canConfirm} onPress={() => setAskingCancellation(true)} />)}
           </>}
+          {canManage && !confirmedAt && !document.confirmedAt && (pendingAction ? <>
+            <Text style={styles.detail}>{pendingAction === 'delete'
+              ? `Supprimer définitivement le bon n° ${formatReleaseNumber(document.number)} ? Les véhicules resteront dans le registre et les réservations seront libérées.`
+              : 'Les véhicules resteront présents et pourront être ajoutés à un nouveau bon.'}</Text>
+            <Choice destructive label={pendingAction === 'delete' ? 'Confirmer la suppression du bon' : 'Confirmer l’annulation du bon'}
+              disabled={busy} onPress={() => void run(async () => {
+                if (pendingAction === 'cancel') {
+                  showDocument(await cancelReleaseDocument(document, cloud));
+                  return;
+                }
+                await deleteReleaseDocument(document.number, cloud);
+                setDeletedNumber(document.number);
+                setDocument(null);
+                setNote(null);
+                setNumberInput('');
+                setPendingAction(null);
+              })} />
+            <Choice label="Garder le bon" disabled={busy} onPress={() => {
+              setPendingAction(null);
+              setError(null);
+            }} />
+          </> : <>
+            {!document.cancelledAt && <Choice label="Annuler ce bon" disabled={busy} onPress={() => setPendingAction('cancel')} />}
+            <Choice label="Supprimer ce bon" destructive disabled={busy} onPress={() => setPendingAction('delete')} />
+          </>)}
         </View>
       )}
       {error && (document || (!lookup && !note)) ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}

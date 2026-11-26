@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import type { Vehicle } from './cloudRegister';
 import {
@@ -9,27 +9,31 @@ import {
 import { exportStatement } from './billingDocument';
 import { COLORS } from './theme';
 import { KeyboardViewport } from './KeyboardViewport';
+import { KeyboardDialog } from './KeyboardDialog';
 
-export function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Panel({ title, onClose, children, compact = false }: {
+  title: string; onClose: () => void; children: ReactNode; compact?: boolean;
+}) {
   return (
-    <Modal transparent visible animationType="slide" onRequestClose={onClose}>
+    <KeyboardDialog onClose={onClose}>
       <KeyboardViewport modal style={styles.overlay}>
-        <View style={styles.panel}>
+        <View style={[styles.panel, compact && styles.compactPanel]}>
           <View style={styles.header}>
             <Text style={styles.title}>{title}</Text>
             <Pressable accessibilityLabel="Fermer" accessibilityRole="button" onPress={onClose} style={styles.close}>
               <Text style={styles.title}>×</Text>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+          <ScrollView style={compact && styles.compactScroll} contentContainerStyle={styles.content}
+            keyboardShouldPersistTaps="handled">{children}</ScrollView>
         </View>
       </KeyboardViewport>
-    </Modal>
+    </KeyboardDialog>
   );
 }
 
-export function Choice({ label, selected, disabled, onPress }: {
-  label: string; selected?: boolean; disabled?: boolean; onPress: () => void;
+export function Choice({ label, selected, disabled, destructive, onPress }: {
+  label: string; selected?: boolean; disabled?: boolean; destructive?: boolean; onPress: () => void;
 }) {
   return (
     <Pressable
@@ -37,7 +41,7 @@ export function Choice({ label, selected, disabled, onPress }: {
       disabled={disabled} onPress={onPress}
       style={[styles.choice, selected && styles.selected, disabled && styles.disabled]}
     >
-      <Text style={styles.choiceText}>{label}</Text>
+      <Text style={[styles.choiceText, destructive && styles.error]}>{label}</Text>
     </Pressable>
   );
 }
@@ -126,6 +130,7 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
   onChange: (action: BillingAction) => Promise<void>; onClose: () => void;
 }) {
   const [service, setService] = useState<ServiceKind>();
+  const [removalId, setRemovalId] = useState<string | null>(null);
   const [day, setDay] = useState(() => billingDate(visit.exitAt ?? asOf, visit.exitAt ? visit.exitTimeKnown : true));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -139,6 +144,7 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
     setError(null);
     try {
       await onChange(action);
+      if (action.remove) setRemovalId(null);
       if (!action.remove) {
         attempt.current = null;
         setService(undefined);
@@ -170,12 +176,21 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
         <>
           {!!visit.billing?.services.length && <Text style={styles.label}>Prestations réalisées</Text>}
           {(visit.billing?.services ?? []).map((item) => (
-            <View style={styles.row} key={item.id}>
-              <View style={styles.rowLabel}>
-                <Text style={styles.choiceText}>{SERVICES[item.kind].label}</Text>
-                <Text style={styles.description}>{item.performedOn} · {formatEuros(SERVICES[item.kind].cents)} HT</Text>
+            <View key={item.id}>
+              <View style={styles.row}>
+                <View style={styles.rowLabel}>
+                  <Text style={styles.choiceText}>{SERVICES[item.kind].label}</Text>
+                  <Text style={styles.description}>{item.performedOn} · {formatEuros(SERVICES[item.kind].cents)} HT</Text>
+                </View>
+                {canRemove && removalId !== item.id && <Choice label="Retirer" destructive disabled={busy}
+                  onPress={() => { setError(null); setRemovalId(item.id); }} />}
               </View>
-              {canRemove && <Choice label="Retirer" disabled={busy} onPress={() => void save({ service: item, remove: true })} />}
+              {canRemove && removalId === item.id && <>
+                <Text style={styles.description}>La prestation sera retirée de la fiche et du calcul de facturation.</Text>
+                <Choice label="Confirmer le retrait" destructive disabled={busy}
+                  onPress={() => void save({ service: item, remove: true })} />
+                <Choice label="Garder" disabled={busy} onPress={() => { setError(null); setRemovalId(null); }} />
+              </>}
             </View>
           ))}
           <Text style={styles.label}>Ajouter une prestation</Text>
@@ -199,7 +214,9 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: COLORS.overlay, justifyContent: 'flex-end', alignItems: 'center' },
-  panel: { width: '100%', maxWidth: 640, height: '85%', borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: COLORS.background },
+  panel: { width: '100%', maxWidth: 640, height: '85%', flexShrink: 1, minHeight: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: COLORS.background },
+  compactPanel: { height: 'auto', maxHeight: '85%' },
+  compactScroll: { flexGrow: 0, flexShrink: 1 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 10 },
   close: { paddingHorizontal: 12, paddingVertical: 8 },
   content: { paddingHorizontal: 20, paddingBottom: 36, gap: 9 },

@@ -11,6 +11,7 @@
     "preview": {
       "distribution": "internal",
       "environment": "preview",
+      "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_REQUIRE_SHARED_REGISTER": "true"
       }

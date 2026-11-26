@@ -23,6 +23,7 @@ function isVehicle(value: unknown): value is Vehicle {
     typeof vehicle.entryAt === 'string' &&
     Number.isFinite(Date.parse(vehicle.entryAt)) &&
     (typeof vehicle.photoUri === 'string' || vehicle.photoUri === null) &&
+    (vehicle.keyPhotoUri == null || typeof vehicle.keyPhotoUri === 'string') &&
     (vehicle.exitAt === null ||
       (typeof vehicle.exitAt === 'string' && Number.isFinite(Date.parse(vehicle.exitAt)))) &&
     ['keyNumber', 'aisle', 'makeModel', 'loadingNote'].every((key) =>

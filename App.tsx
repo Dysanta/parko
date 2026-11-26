@@ -1,17 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
+import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
   AppState,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -24,10 +25,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   cloudConfig,
+  deleteCloudEntry,
+  entryPhotoPath,
   readCloudAccess,
   readCloudBilling,
   readCloudRegister,
   registerCloudEntry,
+  removeCloudEntryPhoto,
   saveCloudService,
   saveCloudVisitDetails,
   type CloudRegister,
@@ -46,9 +50,13 @@ import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } 
 import type { ReleaseDocument } from './loadingNote';
 import { COLORS } from './theme';
 import { KeyboardViewport } from './KeyboardViewport';
+import { KeyboardDialog } from './KeyboardDialog';
 import { ParkingMfa } from './ParkingMfa';
+import { ProfileButton, ProfilePanel, readParkingProfile, type ParkingProfile } from './ParkingProfile';
+import { DeletionAuditPanel } from './DeletionAuditPanel';
 import { registerMode } from './registerEnvironment';
-import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readPlateFromPhoto, recoverCameraDraft } from './registerCamera';
+import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
+import type { EntryPhoto, EntryPhotoKind, EntryPhotos } from './entryOcr';
 
 type VehicleFilter = 'active' | 'history';
 const WORKSPACE_TABS = [
@@ -58,6 +66,9 @@ const WORKSPACE_TABS = [
 ] as const;
 
 const parkLogo = require('./Logo_ParkLine.png');
+const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+const version = (isExpoGo ? null : nativeApplicationVersion) ?? Constants.expoConfig?.version;
+const buildVersion = isExpoGo ? null : nativeBuildVersion;
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Une erreur inconnue est survenue.';
@@ -168,7 +179,7 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   }
 
   if (session) {
-    return <AuthenticatedParking key={session.user.id} cloud={cloud} onSignOut={() => void signOut()} />;
+    return <AuthenticatedParking key={session.user.id} user={session.user} cloud={cloud} onSignOut={() => void signOut()} />;
   }
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -218,7 +229,9 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   );
 }
 
-function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSignOut: () => void }) {
+function AuthenticatedParking({ cloud, user, onSignOut }: {
+  cloud: CloudRegister; user: Session['user']; onSignOut: () => void;
+}) {
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState<{ access: ParkingAccess; needsMfa: boolean }>();
   const [error, setError] = useState('');
@@ -246,7 +259,7 @@ function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSi
   }, [cloud, revision]);
 
   if (status && !status.needsMfa) {
-    return <ParkingScreen cloud={cloud} role={status.access.role} onSignOut={onSignOut} />;
+    return <ParkingScreen cloud={cloud} profile={readParkingProfile(user, status.access.role)} onSignOut={onSignOut} />;
   }
 
   return (
@@ -268,10 +281,12 @@ function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSi
   );
 }
 
-function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
-  cloud?: CloudRegister; role?: ParkingAccess['role']; onSignOut?: () => void;
+function ParkingScreen({ cloud, profile, onSignOut }: {
+  cloud?: CloudRegister; profile?: ParkingProfile; onSignOut?: () => void;
 }) {
-  const canManage = role === 'responsable';
+  const canManage = !cloud || profile?.role === 'responsable';
+  const [showProfile, setShowProfile] = useState(false);
+  const [showDeletionAudit, setShowDeletionAudit] = useState(false);
   const { tab } = useLocalSearchParams<{ tab?: string }>();
   const selectedTab = tab === 'vehicles' || (canManage && tab === 'finance') ? tab : 'parking';
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -292,10 +307,9 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const [isExporting, setIsExporting] = useState(false);
   const [isAddingVehicle, setIsAddingVehicle] = useState(false);
   const [plate, setPlate] = useState('');
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle');
+  const [entryPhotos, setEntryPhotos] = useState<EntryPhotos>({});
+  const [takingKind, setTakingKind] = useState<EntryPhotoKind | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isTakingPhoto, setIsTakingPhoto] = useState(false);
   const [isRecoveringCamera, setIsRecoveringCamera] = useState(Platform.OS === 'android');
   const [now, setNow] = useState(Date.now);
   const storedVehiclesRef = useRef<Vehicle[] | null>(null);
@@ -305,6 +319,8 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const savingEntry = useRef(false);
   const entryRequest = useRef<{ fingerprint: string; id: string; entryAt: string } | null>(null);
   const takingPhoto = useRef(false);
+  const plateInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const keyInput = useRef<ComponentRef<typeof TextInput>>(null);
   const cameraRecovery = useRef<ReturnType<typeof recoverCameraDraft> | null>(null);
 
   useEffect(() => {
@@ -381,12 +397,15 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     void cameraRecovery.current
       .then(async (draft) => {
         if (!isMounted || !draft) return;
-        const detected = await readPlateFromPhoto(draft.photoUri).catch(() => null);
+        const detected = await readEntryPhoto(draft.photoUri, draft.kind).catch(() => null);
         if (!isMounted) return;
-        setPlate(draft.previousPlate || detected || '');
-        setEntryDetails(draft.details);
-        setPhotoUri(draft.photoUri);
-        setOcrStatus(detected ? 'success' : 'error');
+        const previous = draft.photos[draft.kind]?.uri;
+        if (previous !== draft.photoUri) discardTemporaryPhoto(previous ?? null);
+        setPlate(draft.kind === 'plate' && detected ? detected : draft.previousPlate || '');
+        setEntryDetails(draft.kind === 'key' && detected ? { ...draft.details, keyNumber: detected } : draft.details);
+        setEntryPhotos({ ...draft.photos, [draft.kind]: {
+          uri: draft.photoUri, attempts: draft.attempts, status: detected ? 'success' : 'unreadable',
+        } });
         setIsAddingVehicle(true);
       })
       .catch((error: unknown) => {
@@ -429,7 +448,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const billingVisit = vehicles.find((vehicle) => vehicle.id === billingVisitId);
   const detailVisit = activeVehicles.find((vehicle) => vehicle.id === detailVisitId);
   const billingUnavailable = loadError ?? billingError ?? (isLoading ? 'Chargement du registre…' : null);
-  const isEntryBusy = isSaving || isTakingPhoto;
+  const isEntryBusy = isSaving || takingKind !== null;
   const normalizedPlate = normalizePlate(plate);
   const isValidPlate = /^[\p{L}\p{N}]{1,32}$/u.test(normalizedPlate);
   const validEntryDetails = validParkingPosition(entryDetails.keyNumber, entryDetails.aisle);
@@ -439,13 +458,13 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const incomplete = vehicles.filter(isVisitIncomplete).length;
 
   function closeAddModal() {
-    discardTemporaryPhoto(photoUri);
+    discardTemporaryPhoto(entryPhotos.plate?.uri ?? null);
+    discardTemporaryPhoto(entryPhotos.key?.uri ?? null);
     entryRequest.current = null;
     setIsAddingVehicle(false);
     setPlate('');
     setEntryDetails(detailsForm());
-    setPhotoUri(null);
-    setOcrStatus('idle');
+    setEntryPhotos({});
   }
 
   function requestCloseAddModal() {
@@ -465,7 +484,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       const keys = (await AsyncStorage.getAllKeys()).filter((key) => key.startsWith(RECOVERY_KEY));
       const backups = await AsyncStorage.multiGet(keys);
       const data = JSON.stringify({
-        vehicles: storedVehiclesRef.current?.map((vehicle) => ({ ...vehicle, photoUri: null })),
+        vehicles: storedVehiclesRef.current?.map((vehicle) => ({ ...vehicle, photoUri: null, keyPhotoUri: null })),
         recovery: backups.map(([, raw]) => raw),
         unreadableRegister: storedVehiclesRef.current === null
           ? await AsyncStorage.getItem(STORAGE_KEY)
@@ -504,10 +523,12 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     return write;
   }
 
-  async function takePlatePhoto() {
+  async function takeEntryPhoto(kind: EntryPhotoKind) {
     if (takingPhoto.current || savingEntry.current) return;
+    const previous = entryPhotos[kind];
+    const attempts = previous?.status === 'unreadable' ? previous.attempts + 1 : 1;
     takingPhoto.current = true;
-    setIsTakingPhoto(true);
+    setTakingKind(kind);
     let hasAndroidDraft = false;
     try {
       if (Platform.OS !== 'web') {
@@ -515,12 +536,12 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         if (!permission.granted) {
           showAlert(
             'Accès à la caméra requis',
-            'Autorisez l’accès à la caméra dans les réglages pour photographier la plaque.',
+            'Autorise l’accès à la caméra dans les réglages ou utilise la saisie manuelle.',
           );
           return;
         }
         if (Platform.OS === 'android') {
-          await AsyncStorage.setItem(CAMERA_DRAFT_KEY, JSON.stringify({ plate, details: entryDetails }));
+          await AsyncStorage.setItem(CAMERA_DRAFT_KEY, JSON.stringify({ plate, details: entryDetails, kind, attempts, photos: entryPhotos }));
           hasAndroidDraft = true;
         }
       }
@@ -529,7 +550,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [4, 3],
-        quality: 0.75,
+        quality: 0.95,
       });
 
       if (!result.canceled) {
@@ -537,14 +558,16 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         if (!asset) throw new Error('La photo prise n’a pas pu être lue.');
 
         const preparedPhotoUri = await preparePhoto(asset);
-        if (photoUri !== preparedPhotoUri) discardTemporaryPhoto(photoUri);
-        setPhotoUri(preparedPhotoUri);
+        if (previous?.uri !== preparedPhotoUri) discardTemporaryPhoto(previous?.uri ?? null);
+        const photo: EntryPhoto = { uri: preparedPhotoUri, attempts, status: 'manual' };
         if (Platform.OS !== 'web') {
-          setOcrStatus('reading');
-          const detected = await readPlateFromPhoto(preparedPhotoUri).catch(() => null);
-          if (detected) setPlate((current) => normalizePlate(current) ? current : detected);
-          setOcrStatus(detected ? 'success' : 'error');
+          setEntryPhotos((current) => ({ ...current, [kind]: { ...photo, status: 'reading' } }));
+          const detected = await readEntryPhoto(preparedPhotoUri, kind).catch(() => null);
+          if (detected && kind === 'plate') setPlate(detected);
+          if (detected && kind === 'key') setEntryDetails((form) => ({ ...form, keyNumber: detected }));
+          photo.status = detected ? 'success' : 'unreadable';
         }
+        setEntryPhotos((current) => ({ ...current, [kind]: photo }));
       }
     } catch (error) {
       showAlert('Photo indisponible', getErrorMessage(error));
@@ -557,8 +580,13 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         }
       }
       takingPhoto.current = false;
-      setIsTakingPhoto(false);
+      setTakingKind(null);
     }
+  }
+
+  function removeEntryPhoto(kind: EntryPhotoKind) {
+    discardTemporaryPhoto(entryPhotos[kind]?.uri ?? null);
+    setEntryPhotos((current) => ({ ...current, [kind]: undefined }));
   }
 
   async function saveVehicleEntry() {
@@ -577,7 +605,8 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       id: `${entryAt.getTime()}-${normalizedPlate}`,
       plate: normalizedPlate,
       entryAt: entryAt.toISOString(),
-      photoUri,
+      photoUri: entryPhotos.plate?.uri ?? null,
+      keyPhotoUri: entryPhotos.key?.uri ?? null,
       exitAt: null,
       keyNumber: normalizeReference(entryDetails.keyNumber),
       aisle: entryDetails.aisle,
@@ -586,10 +615,10 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
     savingEntry.current = true;
     setIsSaving(true);
-    let storedPhoto: File | undefined;
+    const storedPhotos: File[] = [];
     try {
       if (cloud) {
-        const fingerprint = JSON.stringify([normalizedPlate, photoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
+        const fingerprint = JSON.stringify([normalizedPlate, vehicle.photoUri, vehicle.keyPhotoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
         const previous = entryRequest.current;
         if (previous?.fingerprint === fingerprint) {
           vehicle.id = previous.id;
@@ -603,7 +632,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         setFilter('active');
         closeAddModal();
         if (!photoSaved) {
-          showAlert('Entrée enregistrée', 'La photo n’a pas pu être envoyée. La plaque est dans le registre.');
+          showAlert('Entrée enregistrée', 'Une photo n’a pas pu être envoyée. Le véhicule figure dans le registre.');
         }
         return;
       }
@@ -612,13 +641,18 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
           throw new Error('Cette plaque est déjà enregistrée dans le parking.');
         }
         assertAvailableKey(current, normalizeReference(entryDetails.keyNumber));
-        if (photoUri && Platform.OS !== 'web') {
-          const source = new File(photoUri);
-          const extension = /^\.[a-z0-9]+$/i.test(source.extension) ? source.extension : '.jpg';
-          const filename = `plate-${entryAt.getTime()}-${Math.random().toString(36).slice(2)}${extension}`;
-          storedPhoto = new File(Paths.document, filename);
-          await source.copy(storedPhoto);
-          vehicle.photoUri = storedPhoto.uri;
+        if (Platform.OS !== 'web') {
+          for (const field of ['photoUri', 'keyPhotoUri'] as const) {
+            const uri = vehicle[field];
+            if (!uri) continue;
+            const source = new File(uri);
+            const extension = /^\.[a-z0-9]+$/i.test(source.extension) ? source.extension : '.jpg';
+            const filename = `plate-${entryAt.getTime()}-${randomUUID().replace(/-/g, '')}${extension}`;
+            const stored = new File(Paths.document, filename);
+            storedPhotos.push(stored);
+            await source.copy(stored);
+            vehicle[field] = stored.uri;
+          }
         }
         return [vehicle, ...current];
       });
@@ -626,7 +660,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       closeAddModal();
     } catch (error) {
       try {
-        if (storedPhoto?.exists) storedPhoto.delete();
+        for (const stored of storedPhotos) if (stored.exists) stored.delete();
       } catch {
         // Preserve the original write error if a temporary copy cannot be removed.
       }
@@ -680,6 +714,9 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
   async function changeVisitBilling(id: string, action: BillingAction) {
     if (billingUnavailable) throw new Error(billingUnavailable);
+    if (action.remove && (!canManage || !canEdit)) {
+      throw new Error('Seul un responsable peut retirer une prestation du registre à jour.');
+    }
 
     function update(visit: Vehicle): Vehicle {
       const { service, remove } = action;
@@ -708,17 +745,52 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     await updateVehicles((current) => current.map((visit) => visit.id === id ? update(visit) : visit));
   }
 
+  async function removeEntryData(id: string, action: 'entry' | EntryPhotoKind) {
+    if (!canManage || !canEdit) throw new Error('Seul un responsable peut effectuer cette suppression.');
+    if (cloud) {
+      if (action !== 'entry') {
+        await removeCloudEntryPhoto(cloud, id, action);
+        photoCache.current.delete(entryPhotoPath(cloud.parkingId, id, action));
+        const cleared = action === 'key' ? { keyPhotoUri: null, expectsKeyPhoto: false }
+          : { photoUri: null, expectsPhoto: false };
+        setVehicles((current) => current.map((visit) => visit.id === id
+          ? { ...visit, ...cleared } : visit));
+      } else {
+        await deleteCloudEntry(cloud, id);
+        setVehicles((current) => current.filter((visit) => visit.id !== id));
+      }
+      setLoadAttempt((attempt) => attempt + 1);
+      return;
+    }
+    await withLocalReleaseWrite(() => updateVehicles(async (current) => {
+      const visit = current.find((item) => item.id === id);
+      if (!visit) return current;
+      if (visit.exitAt !== null) throw new Error('Le véhicule a déjà quitté le parking.');
+      if (action === 'entry') {
+        await assertLocalVisitNotReserved(id, 'de supprimer cette entrée');
+        if (visit.billing?.services.length) throw new Error('Retire d’abord les prestations liées à cette entrée.');
+        if (visit.photoUri || visit.keyPhotoUri) throw new Error('Retire d’abord les photos liées à cette entrée.');
+        return current.filter((item) => item.id !== id);
+      }
+      const field = action === 'key' ? 'keyPhotoUri' : 'photoUri';
+      const uri = visit[field];
+      const filename = uri?.split('/').pop();
+      if (Platform.OS !== 'web' && filename && /^plate-\d+-[a-z0-9]*\.[a-z0-9]+$/i.test(filename)) {
+        const photo = new File(Paths.document, filename);
+        if (photo.uri === uri && photo.exists) photo.delete();
+      }
+      return current.map((item) => item.id === id ? { ...item, [field]: null } : item);
+    }));
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <KeyboardViewport style={styles.screen}>
+      <KeyboardViewport style={styles.screen} hideAccessibility={Platform.OS === 'android' &&
+        Boolean(isAddingVehicle || showProfile || showDeletionAudit || showStatement || billingVisit || detailVisit || showExitReport || documentPanel)}>
         <View style={styles.header}>
           <ParkBrand />
-          {onSignOut ? (
-            <Pressable accessibilityRole="button" onPress={onSignOut} disabled={isEntryBusy} style={styles.signOut}>
-              <Text style={styles.registerAction}>Se déconnecter</Text>
-            </Pressable>
-          ) : null}
+          {profile && <ProfileButton profile={profile} onPress={() => setShowProfile(true)} />}
         </View>
 
         {registerMode !== 'release' && <Text style={styles.testMode}>Environnement de test local</Text>}
@@ -909,6 +981,16 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         </ScrollView>
       </KeyboardViewport>
 
+      {showProfile && profile && onSignOut && (
+        <ProfilePanel profile={profile} onClose={() => setShowProfile(false)} onSignOut={onSignOut}
+          onOpenAudit={cloud && canManage ? () => {
+            setShowProfile(false);
+            setShowDeletionAudit(true);
+          } : undefined} />
+      )}
+      {cloud && canManage && showDeletionAudit && (
+        <DeletionAuditPanel cloud={cloud} onClose={() => setShowDeletionAudit(false)} />
+      )}
       {canManage && showStatement && (
         <StatementPanel
           vehicles={vehicles} asOf={now} unavailable={billingUnavailable}
@@ -919,13 +1001,14 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         <VisitBillingPanel
           key={billingVisit.id}
           visit={billingVisit} asOf={now} unavailable={billingUnavailable}
-          canRemove={canManage}
+          canRemove={canManage && canEdit}
           onChange={(action) => changeVisitBilling(billingVisit.id, action)}
           onClose={() => setBillingVisitId(null)}
         />
       )}
       {detailVisit && (
         <EditVehiclePanel key={detailVisit.id} visit={detailVisit} onClose={() => setDetailVisitId(null)}
+          onRemove={canManage && canEdit ? (action) => removeEntryData(detailVisit.id, action) : undefined}
           onSave={(form) => saveVehicleDetails(detailVisit.id, form)} />
       )}
       {showExitReport && (
@@ -933,16 +1016,11 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       )}
       {documentPanel && (
         <LoadingNotePanel key={documentPanel} vehicles={vehicles} cloud={cloud} lookup={documentPanel === 'release'}
-          canConfirm={canEdit} canCancel={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
+          canConfirm={canEdit} canManage={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
           onClose={() => setDocumentPanel(null)} />
       )}
 
-      <Modal
-        animationType="slide"
-        onRequestClose={requestCloseAddModal}
-        transparent
-        visible={isAddingVehicle}
-      >
+      <KeyboardDialog onClose={requestCloseAddModal} visible={isAddingVehicle}>
         <KeyboardViewport modal style={styles.modalOverlay}>
           <Pressable onPress={requestCloseAddModal} style={styles.modalBackdrop} />
           <ScrollView
@@ -970,6 +1048,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
             <Text style={styles.inputLabel}>PLAQUE D’IMMATRICULATION</Text>
             <TextInput
+              ref={plateInput}
               accessibilityLabel="Plaque d’immatriculation"
               autoCapitalize="characters"
               autoCorrect={false}
@@ -980,59 +1059,15 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
               style={styles.plateResult}
               value={plate}
             />
+            <EntryPhotoActions kind="plate" photo={entryPhotos.plate} busy={isEntryBusy}
+              onTake={() => void takeEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')}
+              onManual={() => plateInput.current?.focus()} />
             <View style={styles.detailsFields}>
-              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy} />
+              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                keyInput={keyInput} keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
+                  onTake={() => void takeEntryPhoto('key')} onRemove={() => removeEntryPhoto('key')}
+                  onManual={() => keyInput.current?.focus()} />} />
             </View>
-
-            <Text style={[styles.inputLabel, styles.photoLabel]}>PHOTO DE LA PLAQUE (FACULTATIVE)</Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={isEntryBusy}
-              onPress={() => void takePlatePhoto()}
-              style={({ pressed }) => [styles.photoButton, (pressed || isEntryBusy) && styles.pressed]}
-            >
-              {photoUri ? (
-                <>
-                  <Image source={{ uri: photoUri }} style={styles.photoPreview} />
-                  <View style={styles.photoButtonTextWrap}>
-                    <Text style={styles.photoButtonTitle}>Photo ajoutée</Text>
-                    <Text style={styles.photoButtonSubtitle}>
-                      {ocrStatus === 'reading'
-                        ? 'Lecture automatique en cours…'
-                        : ocrStatus === 'success'
-                          ? 'Vérifiez la plaque avant d’enregistrer'
-                          : ocrStatus === 'error'
-                            ? 'Lecture impossible · saisissez la plaque'
-                            : 'Toucher pour remplacer la photo'}
-                    </Text>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <View style={styles.cameraIcon}>
-                    <Text style={styles.cameraIconText}>⌾</Text>
-                  </View>
-                  <View style={styles.photoButtonTextWrap}>
-                    <Text style={styles.photoButtonTitle}>Prendre une photo</Text>
-                    <Text style={styles.photoButtonSubtitle}>Cadrez clairement la plaque</Text>
-                  </View>
-                  <Text style={styles.photoChevron}>›</Text>
-                </>
-              )}
-            </Pressable>
-            {photoUri && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isEntryBusy}
-                onPress={() => {
-                  discardTemporaryPhoto(photoUri);
-                  setPhotoUri(null);
-                  setOcrStatus('idle');
-                }}
-              >
-                <Text style={styles.registerAction}>Retirer la photo</Text>
-              </Pressable>
-            )}
 
             <View style={styles.timeInfo}>
               <Text style={styles.timeInfoIcon}>◷</Text>
@@ -1058,8 +1093,37 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
             </Pressable>
           </ScrollView>
         </KeyboardViewport>
-      </Modal>
+      </KeyboardDialog>
     </SafeAreaView>
+  );
+}
+
+function EntryPhotoActions({ kind, photo, busy, onTake, onManual, onRemove }: {
+  kind: EntryPhotoKind; photo?: EntryPhoto; busy: boolean;
+  onTake: () => void; onManual: () => void; onRemove: () => void;
+}) {
+  const isPlate = kind === 'plate';
+  const label = isPlate ? 'la plaque' : 'le numéro de clé';
+  const failedTwice = photo?.status === 'unreadable' && photo.attempts >= 2;
+  const message = photo?.status === 'success' ? `Vérifie ${label} avant d’enregistrer.`
+    : photo?.status === 'reading' ? 'Lecture de la photo en cours…'
+    : photo?.status === 'manual' ? `Photo ajoutée. Saisis ${label} à la main dans le navigateur.`
+    : failedTwice ? `La deuxième photo est illisible. La photo est conservée. Saisis ${label} à la main.`
+    : 'Lecture incertaine. Reprends la photo de face, en rapprochant et en évitant les reflets.';
+  return (
+    <View style={styles.entryPhotoActions}>
+      {photo && <View style={styles.entryPhotoReview}>
+        <Image source={{ uri: photo.uri }} accessibilityLabel={isPlate ? 'Photo de la plaque' : 'Photo du numéro de clé'}
+          resizeMode="contain" style={styles.photoPreview} />
+        <Text accessibilityLiveRegion="polite" style={styles.entryPhotoMessage}>{message}</Text>
+      </View>}
+      {!failedTwice && <Choice disabled={busy} onPress={onTake}
+        label={photo?.status === 'unreadable' ? `Reprendre en photo ${label}`
+          : photo ? `Remplacer la photo — ${label}` : `Photographier ${label}`} />}
+      <Choice label={`Saisir ${label} manuellement`} disabled={busy} onPress={onManual} />
+      {photo && photo.status !== 'reading' && <Choice label={isPlate ? 'Retirer la photo de la plaque' : 'Retirer la photo du numéro de clé'}
+        disabled={busy} onPress={onRemove} />}
+    </View>
   );
 }
 
@@ -1117,6 +1181,8 @@ function VehicleCard({
         <View style={styles.vehicleInfo}>
           <Text style={styles.vehiclePlate}>{vehicle.plate}</Text>
           <Text style={styles.vehicleEntry}>Clé {vehicle.keyNumber || '—'} · Allée {vehicle.aisle || '—'}</Text>
+          {vehicle.keyPhotoUri && <Image source={{ uri: vehicle.keyPhotoUri }} resizeMode="contain"
+            accessibilityLabel="Photo du numéro de clé" style={styles.photoPreview} />}
           {vehicle.makeModel && <Text style={styles.vehicleEntry}>{vehicle.makeModel}</Text>}
           {vehicle.loadingNote && <Text style={styles.vehicleEntry}>Bon · {vehicle.loadingNote}</Text>}
           {isVisitIncomplete(vehicle) && <Text style={styles.vehicleEntry}>Fiche à compléter</Text>}
@@ -1164,7 +1230,14 @@ function ParkBrand({ large = false }: { large?: boolean }) {
         <Image source={parkLogo} accessibilityLabel="PerfectLine Park" accessible resizeMode="contain"
           style={[styles.logoImage, large && styles.largeLogoImage]} />
       </View>
-      <Text accessibilityRole="header" style={[styles.brandName, large && styles.largeBrandName]}>Parko</Text>
+      <View style={large && styles.largeBrandText}>
+        <Text accessibilityRole="header" style={[styles.brandName, large && styles.largeBrandName]}>Parko</Text>
+        {version && (
+          <Text style={styles.version} accessibilityLabel={`Version ${version}${buildVersion ? `, build ${buildVersion}` : ''}`}>
+            v{version}{buildVersion ? ` (${buildVersion})` : ''}
+          </Text>
+        )}
+      </View>
       {registerMode !== 'release' && large && <Text style={styles.registerAction}>Environnement de test local</Text>}
     </View>
   );
@@ -1205,9 +1278,10 @@ const styles = StyleSheet.create({
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   largeBrand: { flexDirection: 'column', gap: 4 },
+  largeBrandText: { alignItems: 'center' },
   brandName: { color: COLORS.ink, fontSize: 22, fontWeight: '900' },
   largeBrandName: { fontSize: 30 },
-  signOut: { flexShrink: 1 },
+  version: { color: COLORS.muted, fontSize: 11, fontWeight: '600' },
   logoFrame: { width: 118, height: 62, overflow: 'hidden', backgroundColor: COLORS.white },
   logoImage: { position: 'absolute', width: 200, height: 90, left: -41, top: -19 },
   largeLogoFrame: { width: 212, height: 120 },
@@ -1586,6 +1660,8 @@ const styles = StyleSheet.create({
   },
   modalSheet: {
     flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
     maxHeight: '100%',
     backgroundColor: COLORS.background,
     borderTopLeftRadius: 26,
@@ -1652,57 +1728,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 1,
   },
-  photoLabel: {
-    marginTop: 20,
-  },
-  photoButton: {
-    minHeight: 70,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    padding: 10,
-  },
-  photoPreview: {
-    height: 50,
-    width: 67,
-    borderRadius: 9,
-    backgroundColor: COLORS.border,
-  },
-  photoButtonTextWrap: {
-    flex: 1,
-    marginLeft: 11,
-  },
-  photoButtonTitle: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  photoButtonSubtitle: {
-    color: COLORS.muted,
-    fontSize: 10,
-    marginTop: 4,
-  },
-  photoChevron: {
-    color: COLORS.muted,
-    fontSize: 24,
-    paddingHorizontal: 5,
-  },
-  cameraIcon: {
-    height: 42,
-    width: 42,
-    borderRadius: 13,
-    backgroundColor: COLORS.orangeTint,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cameraIconText: {
-    color: COLORS.ink,
-    fontSize: 25,
-    fontWeight: '700',
-  },
+  entryPhotoActions: { gap: 6, marginTop: 6 },
+  photoPreview: { height: 54, width: 82, borderRadius: 9, backgroundColor: COLORS.border },
+  entryPhotoReview: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  entryPhotoMessage: { flex: 1, color: COLORS.muted, fontSize: 13 },
   timeInfo: {
     flexDirection: 'row',
     alignItems: 'center',
