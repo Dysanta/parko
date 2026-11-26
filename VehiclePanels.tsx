@@ -1,6 +1,6 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
-import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportExitReport } from './billingDocument';
@@ -8,6 +8,7 @@ import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, normalizeReference, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
+import { loadVehicleCatalog, VEHICLE_CATALOG_VERSION, type VehicleMake } from './vehicleCatalog';
 
 export function VehicleDetailsFields({ value, onChange, disabled, includeNote, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean;
@@ -35,15 +36,130 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
           </Pressable>
         ))}
       </View>
-      <Text style={styles.label}>Marque / modèle (facultatif)</Text>
-      <TextInput
-        accessibilityLabel="Marque / modèle" value={value.makeModel} editable={!disabled} maxLength={100}
-        onChangeText={(makeModel) => onChange({ ...value, makeModel })} style={styles.input}
-      />
+      <VehicleMakeModelField value={value.makeModel} disabled={disabled}
+        onChange={(makeModel) => onChange({ ...value, makeModel })} />
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
           onChange={(loadingNote) => onChange({ ...value, loadingNote })} />
       )}
+    </View>
+  );
+}
+
+function searchKey(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
+}
+
+function VehicleMakeModelField({ value, disabled, onChange }: {
+  value: string; disabled: boolean; onChange: (value: string) => void;
+}) {
+  const [manual, setManual] = useState(() => !!value);
+  const [catalog, setCatalog] = useState<VehicleMake[]>([]);
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [make, setMake] = useState<VehicleMake | null>(null);
+  const [open, setOpen] = useState<'make' | 'model' | null>(null);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void loadVehicleCatalog().then((items) => {
+      if (!active) return;
+      setCatalog(items);
+      setCatalogStatus('ready');
+    }).catch(() => {
+      if (active) setCatalogStatus('unavailable');
+    });
+    return () => { active = false; };
+  }, []);
+
+  const filteredMakes = useMemo(() => {
+    const key = searchKey(query.trim());
+    return catalog.filter((item) => !key || searchKey(item.name).includes(key)).slice(0, 30);
+  }, [catalog, query]);
+  const filteredModels = useMemo(() => {
+    const key = searchKey(query.trim());
+    return (make?.models ?? []).filter((item) => !key || searchKey(item).includes(key)).slice(0, 30);
+  }, [make, query]);
+
+  function showPicker(kind: 'make' | 'model') {
+    setQuery('');
+    setOpen(kind);
+  }
+
+  return (
+    <View style={styles.fields}>
+      <Text style={styles.label}>Marque et modèle (facultatif)</Text>
+      {manual ? <>
+        <TextInput accessibilityLabel="Marque et modèle" value={value} editable={!disabled} maxLength={100}
+          onChangeText={onChange} placeholder="Ex. Toyota Corolla" style={styles.input} />
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={() => {
+          setManual(false);
+          setMake(null);
+          onChange('');
+        }} style={styles.catalogAction}>
+          <Text style={styles.catalogActionText}>Choisir une marque et un modèle</Text>
+        </Pressable>
+      </> : <>
+        <Pressable accessibilityRole="button" accessibilityLabel="Choisir une marque" disabled={disabled}
+          onPress={() => showPicker('make')} style={styles.catalogSelect}>
+          <Text style={make ? styles.catalogSelectedText : styles.catalogPlaceholder}>{make?.name ?? 'Choisir une marque'}</Text>
+          <Text style={styles.catalogChevron}>⌄</Text>
+        </Pressable>
+        {make && <Pressable accessibilityRole="button" accessibilityLabel="Choisir un modèle" disabled={disabled}
+          onPress={() => showPicker('model')} style={styles.catalogSelect}>
+          <Text style={value ? styles.catalogSelectedText : styles.catalogPlaceholder}>
+            {value ? value.slice(make.name.length).trim() : 'Choisir un modèle'}
+          </Text>
+          <Text style={styles.catalogChevron}>⌄</Text>
+        </Pressable>}
+        {open && <View style={styles.catalogMenu}>
+          <TextInput accessibilityLabel={open === 'make' ? 'Rechercher une marque' : 'Rechercher un modèle'}
+            autoCapitalize="none" autoCorrect={false} value={query} onChangeText={setQuery}
+            placeholder={open === 'make' ? 'Rechercher une marque…' : 'Rechercher un modèle…'} style={styles.catalogSearch} />
+          <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.catalogResults}>
+            {(open === 'make' ? filteredMakes.map((item) => item.name) : filteredModels).map((item) => (
+              <Pressable key={item} accessibilityRole="button" onPress={() => {
+                if (open === 'make') {
+                  const selected = catalog.find((candidate) => candidate.name === item) ?? null;
+                  setMake(selected);
+                  onChange('');
+                } else if (make) {
+                  onChange(`${make.name} ${item}`);
+                }
+                setOpen(null);
+                setQuery('');
+              }} style={styles.catalogOption}>
+                <Text style={styles.catalogOptionText}>{item}</Text>
+              </Pressable>
+            ))}
+            {open === 'make' && !filteredMakes.length && <Text style={styles.catalogHint}>Aucune marque correspondante.</Text>}
+            {open === 'model' && !filteredModels.length && <Text style={styles.catalogHint}>Aucun modèle correspondant.</Text>}
+          </ScrollView>
+          <Pressable accessibilityRole="button" onPress={() => { setOpen(null); setQuery(''); }} style={styles.catalogAction}>
+            <Text style={styles.catalogActionText}>Fermer la liste</Text>
+          </Pressable>
+        </View>}
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={() => {
+          setOpen(null);
+          setManual(true);
+          setMake(null);
+          setQuery('');
+          onChange('');
+        }} style={styles.catalogAction}>
+          <Text style={styles.catalogActionText}>Autre marque ou modèle — saisir manuellement</Text>
+        </Pressable>
+        {catalogStatus === 'loading' && <Text style={styles.catalogHint}>Chargement du catalogue…</Text>}
+        {catalogStatus === 'unavailable' && <Text style={styles.catalogHint}>
+          Catalogue indisponible. Réessaie avec Internet ou saisis les informations manuellement.
+        </Text>}
+        {catalogStatus === 'ready' && <Pressable accessibilityRole="link" onPress={() => {
+          void Linking.openURL('https://vehiclesdb.com').catch(() => {});
+        }}>
+          <Text style={styles.catalogCredit}>
+            Données : VehiclesDB {VEHICLE_CATALOG_VERSION} · vehiclesdb.com · utilisable hors connexion après chargement
+          </Text>
+        </Pressable>}
+      </>}
     </View>
   );
 }
@@ -190,6 +306,19 @@ const styles = StyleSheet.create({
   fields: { gap: 6 },
   label: { color: COLORS.ink, fontWeight: '700' },
   input: { backgroundColor: COLORS.white, color: COLORS.ink, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 11 },
+  catalogSelect: { minHeight: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: COLORS.white, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10 },
+  catalogSelectedText: { color: COLORS.ink },
+  catalogPlaceholder: { color: COLORS.muted },
+  catalogChevron: { color: COLORS.orangeDark, fontSize: 18, fontWeight: '700' },
+  catalogMenu: { gap: 6, padding: 8, backgroundColor: COLORS.neutral, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10 },
+  catalogSearch: { backgroundColor: COLORS.white, color: COLORS.ink, borderColor: COLORS.border, borderWidth: 1, borderRadius: 8, padding: 10 },
+  catalogResults: { maxHeight: 190 },
+  catalogOption: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 9, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.border },
+  catalogOptionText: { color: COLORS.ink },
+  catalogHint: { color: COLORS.muted, fontSize: 12 },
+  catalogCredit: { color: COLORS.muted, fontSize: 11 },
+  catalogAction: { minHeight: 36, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 3 },
+  catalogActionText: { color: COLORS.orangeDark, fontWeight: '700', fontSize: 13 },
   aisles: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   aisle: { alignItems: 'center', justifyContent: 'center', width: 38, minHeight: 38, backgroundColor: COLORS.white, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border },
   selected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
