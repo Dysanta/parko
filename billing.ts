@@ -117,9 +117,7 @@ export function calculateStatement(
   const releases = total('released');
   const agreedRate = negotiatedRate !== null && Number.isSafeInteger(negotiatedRate) && negotiatedRate > 0
     ? negotiatedRate : null;
-  const rate = receipts >= 1 && receipts <= 100 ? 199
-    : receipts >= 101 && receipts <= 200 ? 170
-    : agreedRate;
+  const rate = receipts === 0 ? agreedRate : receipts <= 100 ? 199 : 170;
   const needsRate = days > 0 && rate === null;
   const rows = [
     { label: 'Stockage', quantity: days, unit: 'jour-véhicule', rate },

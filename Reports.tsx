@@ -159,7 +159,7 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
               <Text style={styles.description}>Stockage · {formatEuros(finance.storageRate)} HT par véhicule et par jour</Text>
             )}
           </View>
-          {finance.statement.storageDays > 0 && (finance.statement.receipts === 0 || finance.statement.receipts > 200) && (
+          {finance.statement.storageDays > 0 && finance.statement.receipts === 0 && (
             <>
               <Text style={styles.label}>Tarif de stockage convenu pour ce relevé</Text>
               <TextInput accessibilityLabel="Tarif de stockage convenu" keyboardType="decimal-pad"

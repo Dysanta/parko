@@ -95,11 +95,9 @@ export function StatementPanel({ vehicles, asOf, unavailable, onClose }: {
                 <Text style={styles.label}>{report.total === null ? 'Total HT en attente du tarif de stockage' : `Total HT · ${formatEuros(report.total)}`}</Text>
                 <Text style={styles.description}>{report.receipts} entrées effectives dans le mois · {report.visits.length} séjours concernés</Text>
               </View>
-              {report.rows[0].quantity > 0 && (report.receipts === 0 || report.receipts > 200) && (
+              {report.rows[0].quantity > 0 && report.receipts === 0 && (
                 <>
-                  <Text style={styles.label}>{report.receipts
-                    ? 'Plus de 200 entrées · tarif spécifique'
-                    : 'Stockage reporté sans entrée ce mois-ci · tarif spécifique'}</Text>
+                  <Text style={styles.label}>Stockage reporté sans entrée ce mois-ci · tarif spécifique</Text>
                   <TextInput
                     accessibilityLabel="Tarif négocié en euros HT par jour" placeholder="Ex. 1,50"
                     keyboardType="decimal-pad" value={customRate} onChangeText={setCustomRate} style={styles.input}
