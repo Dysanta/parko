@@ -103,6 +103,38 @@ function formatDateTime(value: string, timeKnown = true) {
   return `${day} · ${date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
 }
 
+function formatEntryDateInput(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatEntryTimeInput(date: Date) {
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+function parseEntryDateTime(dateText: string, timeText: string) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText.trim());
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(timeText.trim());
+  if (!dateMatch || !timeMatch) return null;
+
+  const [, yearText, monthText, dayText] = dateMatch;
+  const [, hourText, minuteText] = timeMatch;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const date = new Date(year, month - 1, day, hour, minute);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day || hour > 23 || minute > 59) {
+    return null;
+  }
+  return date;
+}
+
 function formatDuration(startAt: string, endAt: string) {
   const totalMinutes = Math.max(
     0,
@@ -317,6 +349,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [isExporting, setIsExporting] = useState(false);
   const [isAddingVehicle, setIsAddingVehicle] = useState(false);
   const [plate, setPlate] = useState('');
+  const [manualEntryDate, setManualEntryDate] = useState(false);
+  const [entryDateText, setEntryDateText] = useState('');
+  const [entryTimeText, setEntryTimeText] = useState('');
   const [entryPhotos, setEntryPhotos] = useState<EntryPhotos>({});
   const [takingKind, setTakingKind] = useState<EntryPhotoKind | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -473,8 +508,24 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     entryRequest.current = null;
     setIsAddingVehicle(false);
     setPlate('');
+    setManualEntryDate(false);
+    setEntryDateText('');
+    setEntryTimeText('');
     setEntryDetails(detailsForm());
     setEntryPhotos({});
+  }
+
+  function toggleManualEntryDate() {
+    if (manualEntryDate) {
+      setManualEntryDate(false);
+      setEntryDateText('');
+      setEntryTimeText('');
+      return;
+    }
+    const current = new Date();
+    setEntryDateText(formatEntryDateInput(current));
+    setEntryTimeText(formatEntryTimeInput(current));
+    setManualEntryDate(true);
   }
 
   function requestCloseAddModal() {
@@ -610,9 +661,18 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       return;
     }
 
-    const entryAt = new Date();
+    const recordedAt = new Date();
+    const entryAt = manualEntryDate ? parseEntryDateTime(entryDateText, entryTimeText) : recordedAt;
+    if (!entryAt) {
+      showAlert('Date invalide', 'Saisissez une date au format AAAA-MM-JJ et une heure au format HH:MM.');
+      return;
+    }
+    if (entryAt.getTime() > recordedAt.getTime()) {
+      showAlert('Date invalide', 'La date et l’heure d’entrée ne peuvent pas être dans le futur.');
+      return;
+    }
     const vehicle: Vehicle = {
-      id: `${entryAt.getTime()}-${normalizedPlate}`,
+      id: `${recordedAt.getTime()}-${normalizedPlate}`,
       plate: normalizedPlate,
       entryAt: entryAt.toISOString(),
       photoUri: entryPhotos.plate?.uri ?? null,
@@ -628,7 +688,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     const storedPhotos: File[] = [];
     try {
       if (cloud) {
-        const fingerprint = JSON.stringify([normalizedPlate, vehicle.photoUri, vehicle.keyPhotoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
+        const fingerprint = JSON.stringify([normalizedPlate, vehicle.entryAt, vehicle.photoUri, vehicle.keyPhotoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
         const previous = entryRequest.current;
         if (previous?.fingerprint === fingerprint) {
           vehicle.id = previous.id;
@@ -656,7 +716,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             if (!uri) continue;
             const source = new File(uri);
             const extension = /^\.[a-z0-9]+$/i.test(source.extension) ? source.extension : '.jpg';
-            const filename = `plate-${entryAt.getTime()}-${randomUUID().replace(/-/g, '')}${extension}`;
+            const filename = `plate-${recordedAt.getTime()}-${randomUUID().replace(/-/g, '')}${extension}`;
             const stored = new File(Paths.document, filename);
             storedPhotos.push(stored);
             await source.copy(stored);
@@ -1096,9 +1156,48 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             <View style={styles.timeInfo}>
               <Text style={styles.timeInfoIcon}>◷</Text>
               <Text style={styles.timeInfoText}>
-                Date et heure d’entrée enregistrées automatiquement
+                Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement
               </Text>
             </View>
+            <Choice
+              disabled={isEntryBusy}
+              label={manualEntryDate ? 'Revenir à la date et à l’heure actuelles' : 'Saisir manuellement la date et l’heure d’entrée'}
+              onPress={toggleManualEntryDate}
+            />
+            {manualEntryDate && (
+              <View style={styles.entryDateFields}>
+                <View style={styles.entryDateField}>
+                  <Text style={styles.inputLabel}>DATE D’ENTRÉE · AAAA-MM-JJ</Text>
+                  <TextInput
+                    accessibilityLabel="Date d’entrée, format année mois jour"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isEntryBusy}
+                    maxLength={10}
+                    onChangeText={setEntryDateText}
+                    placeholder="2026-11-27"
+                    placeholderTextColor={COLORS.muted}
+                    style={styles.entryDateInput}
+                    value={entryDateText}
+                  />
+                </View>
+                <View style={styles.entryDateField}>
+                  <Text style={styles.inputLabel}>HEURE · HH:MM</Text>
+                  <TextInput
+                    accessibilityLabel="Heure d’entrée, format heures minutes"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isEntryBusy}
+                    maxLength={5}
+                    onChangeText={setEntryTimeText}
+                    placeholder="08:30"
+                    placeholderTextColor={COLORS.muted}
+                    style={styles.entryDateInput}
+                    value={entryTimeText}
+                  />
+                </View>
+              </View>
+            )}
 
             <Pressable
               accessibilityRole="button"
@@ -1770,6 +1869,28 @@ const styles = StyleSheet.create({
   timeInfoText: {
     color: COLORS.muted,
     fontSize: 10,
+  },
+  entryDateFields: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+    marginBottom: 17,
+  },
+  entryDateField: {
+    flex: 1,
+    minWidth: 0,
+  },
+  entryDateInput: {
+    height: 48,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 13,
+    paddingHorizontal: 10,
+    color: COLORS.ink,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0,
   },
   submitButton: {
     minHeight: 52,
