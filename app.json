@@ -37,7 +37,8 @@
       "package": "com.anonymous.parkoparking"
     },
     "web": {
-      "favicon": "./public/apple-touch-icon.png"
+      "favicon": "./public/apple-touch-icon.png",
+      "output": "static"
     },
     "extra": {
       "eas": {

@@ -19,6 +19,9 @@
     "production": {
       "autoIncrement": true,
       "environment": "production",
+      "android": {
+        "buildType": "apk"
+      },
       "env": {
         "EXPO_PUBLIC_REQUIRE_SHARED_REGISTER": "true"
       }

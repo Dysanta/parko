@@ -41,7 +41,7 @@ import {
 import { billingDate } from './billing';
 import { Choice, StatementPanel, VisitBillingPanel, type BillingAction } from './BillingPanels';
 import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './VehiclePanels';
-import { assertAvailableKey, DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
+import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
 import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
@@ -456,7 +456,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   );
   const canEdit = !isLoading && !isRecoveringCamera && loadError === null;
   const billingVisit = vehicles.find((vehicle) => vehicle.id === billingVisitId);
-  const detailVisit = activeVehicles.find((vehicle) => vehicle.id === detailVisitId);
+  const detailVisit = vehicles.find((vehicle) => vehicle.id === detailVisitId);
   const billingUnavailable = loadError ?? billingError ?? (isLoading ? 'Chargement du registre…' : null);
   const isEntryBusy = isSaving || takingKind !== null;
   const normalizedPlate = normalizePlate(plate);
@@ -650,7 +650,6 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         if (current.some((item) => item.exitAt === null && normalizePlate(item.plate) === normalizedPlate)) {
           throw new Error('Cette plaque est déjà enregistrée dans le parking.');
         }
-        assertAvailableKey(current, normalizeReference(entryDetails.keyNumber));
         if (Platform.OS !== 'web') {
           for (const field of ['photoUri', 'keyPhotoUri'] as const) {
             const uri = vehicle[field];
@@ -704,21 +703,31 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       throw new Error('Renseigne un numéro de clé et sélectionne une allée.');
     }
     if (loadingNote && !validLoadingNote(loadingNote)) throw new Error('Le numéro de bon est invalide.');
-    const details = { keyNumber, aisle: form.aisle, makeModel: form.makeModel.trim() || null, loadingNote };
+    const dateText = (form.entryAt ?? '').trim();
+    const entryAt = dateText ? new Date(dateText.includes('T') ? dateText : dateText.replace(' ', 'T')).toISOString() : undefined;
+    if (canManage && (!entryAt || Number.isNaN(Date.parse(entryAt)))) throw new Error('La date d’entrée est invalide.');
+    const plate = normalizePlate(form.plate ?? '');
+    if (canManage && !/^[\p{L}\p{N}]{1,32}$/u.test(plate)) throw new Error('La plaque est invalide.');
+    const details = { keyNumber, aisle: form.aisle, makeModel: form.makeModel.trim() || null, loadingNote, ...(canManage && { plate, entryAt }) };
     if (cloud) {
       await saveCloudVisitDetails(cloud, id, details);
       setLoadAttempt((attempt) => attempt + 1);
       return;
     }
     await withLocalReleaseWrite(() => updateVehicles(async (current) => {
-      const before = current.find((item) => item.id === id && item.exitAt === null);
-      if (!before) throw new Error('Le véhicule a déjà quitté le parking.');
-      assertAvailableKey(current, keyNumber, id);
+      const before = current.find((item) => item.id === id);
+      if (!before) throw new Error('Le véhicule est introuvable.');
+      if (entryAt && before.exitAt && Date.parse(entryAt) > Date.parse(before.exitAt)) {
+        throw new Error('La date d’entrée doit précéder la sortie enregistrée.');
+      }
       if (before.keyNumber !== keyNumber || before.aisle !== details.aisle ||
         (before.loadingNote ?? null) !== loadingNote) {
         await assertLocalVisitNotReserved(id);
       }
-      return current.map((item) => item.id === id ? { ...item, ...details } : item);
+      if (canManage && current.some((item) => item.id !== id && item.exitAt === null && normalizePlate(item.plate) === plate)) {
+        throw new Error('Cette plaque est déjà enregistrée dans le parking.');
+      }
+      return current.map((item) => item.id === id ? { ...item, ...details, ...(entryAt && { entryAt }) } : item);
     }));
   }
 
@@ -1024,7 +1033,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       {detailVisit && (
         <EditVehiclePanel key={detailVisit.id} visit={detailVisit} onClose={() => setDetailVisitId(null)}
           onRemove={canManage && canEdit ? (action) => removeEntryData(detailVisit.id, action) : undefined}
-          onSave={(form) => saveVehicleDetails(detailVisit.id, form)} />
+          canManage={canManage} onSave={(form) => saveVehicleDetails(detailVisit.id, form)} />
       )}
       {showExitReport && (
         <ExitReportPanel vehicles={historyVehicles} asOf={now} onClose={() => setShowExitReport(false)} />
@@ -1077,13 +1086,11 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               value={plate}
             />
             <EntryPhotoActions kind="plate" photo={entryPhotos.plate} busy={isEntryBusy}
-              onTake={() => void takeEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')}
-              onManual={() => plateInput.current?.focus()} />
+              onTake={() => void takeEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')} />
             <View style={styles.detailsFields}>
               <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
                 keyInput={keyInput} keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
-                  onTake={() => void takeEntryPhoto('key')} onRemove={() => removeEntryPhoto('key')}
-                  onManual={() => keyInput.current?.focus()} />} />
+                  onTake={() => void takeEntryPhoto('key')} onRemove={() => removeEntryPhoto('key')} />} />
             </View>
 
             <View style={styles.timeInfo}>
@@ -1115,9 +1122,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   );
 }
 
-function EntryPhotoActions({ kind, photo, busy, onTake, onManual, onRemove }: {
+function EntryPhotoActions({ kind, photo, busy, onTake, onRemove }: {
   kind: EntryPhotoKind; photo?: EntryPhoto; busy: boolean;
-  onTake: () => void; onManual: () => void; onRemove: () => void;
+  onTake: () => void; onRemove: () => void;
 }) {
   const isPlate = kind === 'plate';
   const label = isPlate ? 'la plaque' : 'le numéro de clé';
@@ -1137,7 +1144,6 @@ function EntryPhotoActions({ kind, photo, busy, onTake, onManual, onRemove }: {
       {!failedTwice && <Choice disabled={busy} onPress={onTake}
         label={photo?.status === 'unreadable' ? `Reprendre en photo ${label}`
           : photo ? `Remplacer la photo — ${label}` : `Photographier ${label}`} />}
-      <Choice label={`Saisir ${label} manuellement`} disabled={busy} onPress={onManual} />
       {photo && photo.status !== 'reading' && <Choice label={isPlate ? 'Retirer la photo de la plaque' : 'Retirer la photo du numéro de clé'}
         disabled={busy} onPress={onRemove} />}
     </View>
@@ -1227,9 +1233,9 @@ function VehicleCard({
             {vehicle.entryTimeKnown === false || vehicle.exitTimeKnown === false ? 'Heure inconnue' : duration}
           </Text>
         </View>
-        {isActive && onEdit && (
+        {onEdit && (
           <Pressable accessibilityRole="button" onPress={onEdit} style={styles.exitButton}>
-            <Text style={styles.exitButtonText}>Modifier la fiche</Text>
+            <Text style={styles.exitButtonText}>{isActive ? 'Modifier la fiche' : 'Modifier les informations'}</Text>
           </Pressable>
         )}
         <Pressable accessibilityRole="button" onPress={onBilling} style={styles.exitButton}>

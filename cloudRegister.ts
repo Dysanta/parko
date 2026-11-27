@@ -76,6 +76,12 @@ const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 const parkingId = process.env.EXPO_PUBLIC_PARKING_ID;
 const requiresSharedRegister = process.env.EXPO_PUBLIC_REQUIRE_SHARED_REGISTER === 'true';
 
+const authStorage = Platform.OS === 'web' ? {
+  getItem: (key: string) => typeof window === 'undefined' ? Promise.resolve(null) : AsyncStorage.getItem(key),
+  setItem: (key: string, value: string) => typeof window === 'undefined' ? Promise.resolve() : AsyncStorage.setItem(key, value),
+  removeItem: (key: string) => typeof window === 'undefined' ? Promise.resolve() : AsyncStorage.removeItem(key),
+} : AsyncStorage;
+
 export const cloudConfig: CloudRegister | 'invalid' | null = (() => {
   if (registerMode === 'offline') return null;
   if (!projectUrl && !publishableKey && !parkingId && registerMode === 'release') return requiresSharedRegister ? 'invalid' : null;
@@ -88,7 +94,7 @@ export const cloudConfig: CloudRegister | 'invalid' | null = (() => {
   try {
     const client = createClient(projectUrl, publishableKey, {
       auth: {
-        storage: AsyncStorage, detectSessionInUrl: false, persistSession: true,
+        storage: authStorage, detectSessionInUrl: false, persistSession: true,
         ...(registerMode === 'local' && { storageKey: 'parko-test-supabase-auth' }),
       },
     });
@@ -259,12 +265,13 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
 }
 
 export async function saveCloudVisitDetails({ client, parkingId }: CloudRegister, id: string, details: VehicleDetails) {
-  const { error } = await client.rpc('update_parking_visit_details', {
+  const { error } = await client.rpc('update_parking_visit_record', {
     target_parking: parkingId, visit_id: id,
     key_text: details.keyNumber, aisle_text: details.aisle,
     model_text: details.makeModel ?? null, note_text: details.loadingNote ?? null,
+    plate_text: details.plate ?? null, entry_at: details.entryAt ?? null,
   });
-  if (error?.code === '23505') throw new Error('Ce numéro de clé est déjà affecté à un véhicule présent.');
+  if (error?.code === '23505') throw new Error('Cette plaque est déjà enregistrée dans le parking.');
   if (error) throw new Error(error.message);
 }
 

@@ -1,6 +1,6 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportExitReport } from './billingDocument';
@@ -8,7 +8,6 @@ import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, normalizeReference, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
-import { loadVehicleCatalog, VEHICLE_CATALOG_VERSION, type VehicleMake } from './vehicleCatalog';
 
 export function VehicleDetailsFields({ value, onChange, disabled, includeNote, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean;
@@ -36,130 +35,13 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
           </Pressable>
         ))}
       </View>
-      <VehicleMakeModelField value={value.makeModel} disabled={disabled}
-        onChange={(makeModel) => onChange({ ...value, makeModel })} />
+      <Text style={styles.label}>Marque (facultatif)</Text>
+      <TextInput accessibilityLabel="Marque du véhicule" value={value.makeModel} editable={!disabled} maxLength={100}
+        onChangeText={(makeModel) => onChange({ ...value, makeModel })} placeholder="Ex. Toyota" style={styles.input} />
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
           onChange={(loadingNote) => onChange({ ...value, loadingNote })} />
       )}
-    </View>
-  );
-}
-
-function searchKey(value: string) {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
-}
-
-function VehicleMakeModelField({ value, disabled, onChange }: {
-  value: string; disabled: boolean; onChange: (value: string) => void;
-}) {
-  const [manual, setManual] = useState(() => !!value);
-  const [catalog, setCatalog] = useState<VehicleMake[]>([]);
-  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
-  const [make, setMake] = useState<VehicleMake | null>(null);
-  const [open, setOpen] = useState<'make' | 'model' | null>(null);
-  const [query, setQuery] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    void loadVehicleCatalog().then((items) => {
-      if (!active) return;
-      setCatalog(items);
-      setCatalogStatus('ready');
-    }).catch(() => {
-      if (active) setCatalogStatus('unavailable');
-    });
-    return () => { active = false; };
-  }, []);
-
-  const filteredMakes = useMemo(() => {
-    const key = searchKey(query.trim());
-    return catalog.filter((item) => !key || searchKey(item.name).includes(key)).slice(0, 30);
-  }, [catalog, query]);
-  const filteredModels = useMemo(() => {
-    const key = searchKey(query.trim());
-    return (make?.models ?? []).filter((item) => !key || searchKey(item).includes(key)).slice(0, 30);
-  }, [make, query]);
-
-  function showPicker(kind: 'make' | 'model') {
-    setQuery('');
-    setOpen(kind);
-  }
-
-  return (
-    <View style={styles.fields}>
-      <Text style={styles.label}>Marque et modèle (facultatif)</Text>
-      {manual ? <>
-        <TextInput accessibilityLabel="Marque et modèle" value={value} editable={!disabled} maxLength={100}
-          onChangeText={onChange} placeholder="Ex. Toyota Corolla" style={styles.input} />
-        <Pressable accessibilityRole="button" disabled={disabled} onPress={() => {
-          setManual(false);
-          setMake(null);
-          onChange('');
-        }} style={styles.catalogAction}>
-          <Text style={styles.catalogActionText}>Choisir une marque et un modèle</Text>
-        </Pressable>
-      </> : <>
-        <Pressable accessibilityRole="button" accessibilityLabel="Choisir une marque" disabled={disabled}
-          onPress={() => showPicker('make')} style={styles.catalogSelect}>
-          <Text style={make ? styles.catalogSelectedText : styles.catalogPlaceholder}>{make?.name ?? 'Choisir une marque'}</Text>
-          <Text style={styles.catalogChevron}>⌄</Text>
-        </Pressable>
-        {make && <Pressable accessibilityRole="button" accessibilityLabel="Choisir un modèle" disabled={disabled}
-          onPress={() => showPicker('model')} style={styles.catalogSelect}>
-          <Text style={value ? styles.catalogSelectedText : styles.catalogPlaceholder}>
-            {value ? value.slice(make.name.length).trim() : 'Choisir un modèle'}
-          </Text>
-          <Text style={styles.catalogChevron}>⌄</Text>
-        </Pressable>}
-        {open && <View style={styles.catalogMenu}>
-          <TextInput accessibilityLabel={open === 'make' ? 'Rechercher une marque' : 'Rechercher un modèle'}
-            autoCapitalize="none" autoCorrect={false} value={query} onChangeText={setQuery}
-            placeholder={open === 'make' ? 'Rechercher une marque…' : 'Rechercher un modèle…'} style={styles.catalogSearch} />
-          <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.catalogResults}>
-            {(open === 'make' ? filteredMakes.map((item) => item.name) : filteredModels).map((item) => (
-              <Pressable key={item} accessibilityRole="button" onPress={() => {
-                if (open === 'make') {
-                  const selected = catalog.find((candidate) => candidate.name === item) ?? null;
-                  setMake(selected);
-                  onChange('');
-                } else if (make) {
-                  onChange(`${make.name} ${item}`);
-                }
-                setOpen(null);
-                setQuery('');
-              }} style={styles.catalogOption}>
-                <Text style={styles.catalogOptionText}>{item}</Text>
-              </Pressable>
-            ))}
-            {open === 'make' && !filteredMakes.length && <Text style={styles.catalogHint}>Aucune marque correspondante.</Text>}
-            {open === 'model' && !filteredModels.length && <Text style={styles.catalogHint}>Aucun modèle correspondant.</Text>}
-          </ScrollView>
-          <Pressable accessibilityRole="button" onPress={() => { setOpen(null); setQuery(''); }} style={styles.catalogAction}>
-            <Text style={styles.catalogActionText}>Fermer la liste</Text>
-          </Pressable>
-        </View>}
-        <Pressable accessibilityRole="button" disabled={disabled} onPress={() => {
-          setOpen(null);
-          setManual(true);
-          setMake(null);
-          setQuery('');
-          onChange('');
-        }} style={styles.catalogAction}>
-          <Text style={styles.catalogActionText}>Autre marque ou modèle — saisir manuellement</Text>
-        </Pressable>
-        {catalogStatus === 'loading' && <Text style={styles.catalogHint}>Chargement du catalogue…</Text>}
-        {catalogStatus === 'unavailable' && <Text style={styles.catalogHint}>
-          Catalogue indisponible. Réessaie avec Internet ou saisis les informations manuellement.
-        </Text>}
-        {catalogStatus === 'ready' && <Pressable accessibilityRole="link" onPress={() => {
-          void Linking.openURL('https://vehiclesdb.com').catch(() => {});
-        }}>
-          <Text style={styles.catalogCredit}>
-            Données : VehiclesDB {VEHICLE_CATALOG_VERSION} · vehiclesdb.com · utilisable hors connexion après chargement
-          </Text>
-        </Pressable>}
-      </>}
     </View>
   );
 }
@@ -179,9 +61,9 @@ function LoadingNoteInput({ value, editable, onChange }: {
   );
 }
 
-export function EditVehiclePanel({ visit, onSave, onRemove, onClose }: {
+export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }: {
   visit: Vehicle; onSave: (details: DetailsForm) => Promise<void>;
-  onRemove?: (action: 'entry' | EntryPhotoKind) => Promise<void>; onClose: () => void;
+  onRemove?: (action: 'entry' | EntryPhotoKind) => Promise<void>; onClose: () => void; canManage: boolean;
 }) {
   const [value, setValue] = useState(() => detailsForm(visit));
   const [busy, setBusy] = useState(false);
@@ -189,6 +71,13 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose }: {
   const [removal, setRemoval] = useState<'entry' | EntryPhotoKind | null>(null);
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const working = useRef(false);
+  const entryDate = value.entryAt ?? visit.entryAt;
+  const entryDateInput = (() => {
+    const date = new Date(entryDate);
+    if (Number.isNaN(date.getTime())) return entryDate.slice(0, 16).replace('T', ' ');
+    const pad = (part: number) => String(part).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  })();
 
   async function run(operation: () => Promise<void>, failure: string) {
     if (working.current) return;
@@ -207,6 +96,15 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose }: {
 
   return (
     <Panel title={`Fiche · ${visit.plate}`} onClose={() => { if (!working.current) onClose(); }}>
+      {canManage && <>
+        <Text style={styles.label}>Plaque d’immatriculation</Text>
+        <TextInput accessibilityLabel="Plaque d’immatriculation" value={value.plate ?? visit.plate} editable={!busy}
+          autoCapitalize="characters" autoCorrect={false} maxLength={32}
+          onChangeText={(plate) => setValue({ ...value, plate })} style={styles.input} />
+        <Text style={styles.label}>Date et heure d’entrée (AAAA-MM-JJ HH:MM)</Text>
+        <TextInput accessibilityLabel="Date et heure d’entrée" value={entryDateInput}
+          editable={!busy} onChangeText={(entryAt) => setValue({ ...value, entryAt })} placeholder="2026-11-27 14:30" style={styles.input} />
+      </>}
       <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       <Choice label="Enregistrer la fiche" disabled={busy || !!removal} selected onPress={() => void run(async () => {
