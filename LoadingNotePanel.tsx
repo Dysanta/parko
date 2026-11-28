@@ -8,7 +8,7 @@ import { billingDate, validBillingDate } from './billing';
 import { exportLoadingRelease } from './billingDocument';
 import type { CloudRegister, Vehicle } from './cloudRegister';
 import { cancelReleaseDocument, deleteReleaseDocument, issueReleaseDocument, listLoadingDocuments, listReleaseDocuments, readReleaseDocument, saveLoadingDocument, type SavedLoadingDocument } from './loadingDocuments';
-import { formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
+import { confirmationDateInput, formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, parseConfirmationDateInput, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
 import { normalizeReference, validLoadingNote } from './vehicleDetails';
 import { COLORS } from './theme';
 
@@ -26,6 +26,7 @@ const fields = [
 export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManage, onClose, onConfirm, onCreate }: {
   vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canManage: boolean; onClose: () => void;
   onConfirm: (document: ReleaseDocument) => Promise<string | undefined>;
+  onUpdateConfirmationDate: (document: ReleaseDocument, confirmedAt: string) => Promise<string>;
   onCreate: () => void;
 }) {
   const [note, setNote] = useState<LoadingDraft | null>(null);
@@ -36,6 +37,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
   const [manual, setManual] = useState(false);
   const [search, setSearch] = useState('');
   const [numberInput, setNumberInput] = useState('');
+  const [editingConfirmationDate, setEditingConfirmationDate] = useState(false);
+  const [confirmationDateValue, setConfirmationDateValue] = useState('');
   const [savedLoadingRevision, setSavedLoadingRevision] = useState(0);
   const [savedLoadingEditReference, setSavedLoadingEditReference] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<'cancel' | 'delete' | null>(null);
@@ -102,6 +105,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
   function showDocument(saved: ReleaseDocument, fallbackLocation = '') {
     setPendingAction(null);
     setDeletedNumber(null);
+    setEditingConfirmationDate(false);
     setNote({
       reference: saved.reference, lot: saved.lot, transport: saved.transport,
       pickupDate: saved.pickupDate, pickupLocation: saved.pickupLocation ?? fallbackLocation,
@@ -124,6 +128,24 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     void run(async () => {
       const date = await onConfirm(document);
       if (date) setDocument({ ...document, confirmedAt: date });
+      setEditingConfirmationDate(false);
+    });
+  }
+
+  function editConfirmationDate() {
+    if (!confirmedAt) return;
+    setConfirmationDateValue(confirmationDateInput(confirmedAt));
+    setEditingConfirmationDate(true);
+    setError(null);
+  }
+
+  function saveConfirmationDate() {
+    if (!document) return;
+    void run(async () => {
+      const date = parseConfirmationDateInput(confirmationDateValue);
+      const savedDate = await onUpdateConfirmationDate(document, date);
+      setDocument({ ...document, confirmedAt: savedDate });
+      setEditingConfirmationDate(false);
     });
   }
 
@@ -270,9 +292,24 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
             label={`Bon de sortie n° ${formatReleaseNumber(document.number)}`}
             accessibilityLabel={`Valider l’enlèvement du bon de sortie n° ${formatReleaseNumber(document.number)}`}
             checked={!!confirmedAt} disabled={confirmationDisabled} onPress={confirm} />
-          <Text style={styles.detail}>{confirmedAt
-            ? `Enlèvement validé le ${new Date(confirmedAt).toLocaleString('fr-FR')}`
-            : `Coche la case à l’enlèvement des ${document.rows.length} véhicule(s) du bon.`}</Text>
+          {confirmedAt ? <>
+            <Text style={styles.detail}>Enlèvement validé le {new Date(confirmedAt).toLocaleString('fr-FR')}</Text>
+            {canManage && !editingConfirmationDate && (
+              <Choice label="Modifier la date de l’enlèvement validé" disabled={busy} onPress={editConfirmationDate} />
+            )}
+            {canManage && editingConfirmationDate && <>
+              <Text style={styles.detail}>
+                Cette correction mettra à jour la sortie des véhicules, les rapports et le calcul du stockage. Elle sera inscrite au journal d’audit.
+              </Text>
+              <TextInput accessibilityLabel="Nouvelle date et heure d’enlèvement validé"
+                value={confirmationDateValue} editable={!busy} maxLength={19}
+                placeholder="AAAA-MM-JJ HH:MM:SS" onChangeText={setConfirmationDateValue} style={styles.input} />
+              <Choice label="Enregistrer la nouvelle date" selected disabled={busy} onPress={saveConfirmationDate} />
+              <Choice label="Annuler la modification" disabled={busy} onPress={() => setEditingConfirmationDate(false)} />
+            </>}
+          </> : <Text style={styles.detail}>
+            Coche la case à l’enlèvement des {document.rows.length} véhicule(s) du bon.
+          </Text>}
           </>}
           {canManage && !confirmedAt && !document.confirmedAt && (pendingAction ? <>
             <Text style={styles.detail}>{pendingAction === 'delete'

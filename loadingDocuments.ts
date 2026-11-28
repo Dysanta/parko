@@ -4,7 +4,7 @@ import {
   formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, releaseConfirmationDate, sameLoadingNote,
   type LoadingNote, type ReleaseDocument,
 } from './loadingNote';
-import { loadLocalRegister, withLocalRegisterWrite } from './localRegister';
+import { loadLocalRegister, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
 import { registerStorageKey } from './registerEnvironment';
 
 const documentKey = registerStorageKey('@stationnement/exit-documents');
@@ -211,6 +211,58 @@ export async function confirmCloudRelease(number: number, cloud: CloudRegister):
   }
   if (error) throw new Error(error.message);
   return data;
+}
+
+export async function changeReleaseConfirmationDate(number: number, confirmedAt: string, cloud?: CloudRegister) {
+  const timestamp = Date.parse(confirmedAt);
+  if (!Number.isFinite(timestamp)) throw new Error('La date d’enlèvement est invalide.');
+  if (cloud) {
+    const { data, error } = await cloud.client.rpc('update_parking_exit_confirmation_date', {
+      target_parking: cloud.parkingId, release_number: number, new_confirmed_at: new Date(timestamp).toISOString(),
+    });
+    if (error?.code === 'PGRST202') {
+      throw new Error('Applique la migration Supabase 018 pour corriger la date d’un enlèvement validé.');
+    }
+    if (error) throw new Error(error.message);
+    return data as string;
+  }
+
+  let updatedAt = new Date(timestamp).toISOString();
+  await withLocalRelease(number, async (saved, documents) => {
+    const currentConfirmedAt = releaseConfirmationDate(saved, new Map(
+      (await withLocalRegisterWrite(loadLocalRegister)).vehicles.map((visit) => [visit.id, visit]),
+    ));
+    if (!currentConfirmedAt) throw new Error('Cet enlèvement n’a pas encore été validé.');
+
+    await withLocalRegisterWrite(async () => {
+      const { vehicles } = await loadLocalRegister();
+      const ids = new Set(saved.rows.map((row) => row.visitId));
+      const visits = vehicles.filter((visit) => ids.has(visit.id));
+      if (!ids.size || ids.size !== saved.rows.length || visits.length !== ids.size ||
+        visits.some((visit) => !visit.exitAt || visit.loadingNote !== saved.reference)) {
+        throw new Error('Les véhicules du bon ne correspondent plus à des sorties validées.');
+      }
+      const latestEntry = Math.max(...visits.map((visit) => Date.parse(visit.entryAt)));
+      if (timestamp < latestEntry) {
+        throw new Error('La date de sortie ne peut pas être antérieure à l’entrée la plus récente du bon.');
+      }
+      const original = await AsyncStorage.getItem(STORAGE_KEY);
+      const updatedVehicles = vehicles.map((visit) => ids.has(visit.id)
+        ? { ...visit, exitAt: updatedAt, exitTimeKnown: true }
+        : visit);
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedVehicles));
+      const updatedDocument = { ...saved, confirmedAt: updatedAt };
+      try {
+        await AsyncStorage.setItem(documentKey, JSON.stringify(documents.map((item) =>
+          item.number === number ? updatedDocument : item,
+        )));
+      } catch (error) {
+        if (original !== null) await AsyncStorage.setItem(STORAGE_KEY, original);
+        throw error;
+      }
+    });
+  });
+  return updatedAt;
 }
 
 export async function withLocalRelease(number: number, operation: (document: ReleaseDocument, documents: ReleaseDocument[]) => Promise<void>) {

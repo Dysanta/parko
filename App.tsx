@@ -44,7 +44,7 @@ import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './Vehic
 import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
-import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
+import { applyLocalRelease, assertLocalVisitNotReserved, changeReleaseConfirmationDate, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
 import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
 import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { COLORS } from './theme';
@@ -800,6 +800,15 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     return confirmedAt;
   }
 
+  async function updateReleaseConfirmationDate(document: ReleaseDocument, confirmedAt: string) {
+    if (!canManage) throw new Error('Seul un responsable peut corriger la date d’un enlèvement.');
+    if (!canEdit) throw new Error('Actualise le registre avant de corriger la date d’un enlèvement.');
+    const savedDate = await changeReleaseConfirmationDate(document.number, confirmedAt, cloud);
+    setNow(Date.now());
+    setLoadAttempt((attempt) => attempt + 1);
+    return savedDate;
+  }
+
   async function saveVehicleDetails(id: string, form: DetailsForm) {
     if (!canEdit) throw new Error('Actualise le registre avant de modifier la fiche.');
     const keyNumber = normalizeReference(form.keyNumber);
@@ -1176,6 +1185,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       {documentPanel && (
         <LoadingNotePanel key={documentPanel} vehicles={vehicles} cloud={cloud} lookup={documentPanel === 'release'}
           canConfirm={canEdit} canManage={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
+          onUpdateConfirmationDate={updateReleaseConfirmationDate}
           onClose={() => setDocumentPanel(null)} />
       )}
 

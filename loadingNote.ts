@@ -23,6 +23,31 @@ export function formatReleaseNumber(number: number) {
   return String(number).padStart(6, '0');
 }
 
+export function confirmationDateInput(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function parseConfirmationDateInput(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) throw new Error('Saisis la date au format AAAA-MM-JJ HH:MM ou AAAA-MM-JJ HH:MM:SS.');
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText = '0'] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const date = new Date(year, month - 1, day, hour, minute, second);
+  if (year < 1000 || date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day ||
+    date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== second) {
+    throw new Error('La date ou l’heure saisie n’est pas valide sur cet appareil.');
+  }
+  return date.toISOString();
+}
+
 export function releaseConfirmationDate(document: ReleaseDocument, visits: ReadonlyMap<string, Vehicle>) {
   if (document.cancelledAt) return undefined;
   if (document.confirmedAt) return document.confirmedAt;
