@@ -23,7 +23,7 @@ const fields = [
   { key: 'pickupDate', label: 'Date d’enlèvement', max: 10 },
 ] as const;
 
-export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManage, onClose, onConfirm, onCreate }: {
+export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManage, onClose, onConfirm, onUpdateConfirmationDate, onCreate }: {
   vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canManage: boolean; onClose: () => void;
   onConfirm: (document: ReleaseDocument) => Promise<string | undefined>;
   onUpdateConfirmationDate: (document: ReleaseDocument, confirmedAt: string) => Promise<string>;
