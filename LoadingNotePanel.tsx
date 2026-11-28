@@ -290,7 +290,6 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
           </>)}
         </View>
       )}
-      {error && (document || (!lookup && !note)) ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {note && (
         <>
           {fields.filter(({ key }) => !manual || !!document || key !== 'announcedCount').map(({ key, label, max }) => (
@@ -370,6 +369,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
           )}
         </>
       )}
+      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     </Panel>
   );
 }
