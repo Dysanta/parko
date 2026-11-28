@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
-import type { ServiceKind, VisitBilling, VisitService } from './billing';
+import type { DailyStorageOverride, ServiceKind, VisitBilling, VisitBillingOverride, VisitService } from './billing';
 import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
 import type { EntryPhotoKind } from './entryOcr';
@@ -194,6 +194,42 @@ export async function readCloudBilling({ client, parkingId }: CloudRegister, sig
     }
     if (data.length < pageSize) return billing;
   }
+}
+
+export async function readCloudStorageOverrides({ client, parkingId }: CloudRegister, signal: AbortSignal) {
+  const { data, error } = await client.from('parking_daily_storage_overrides')
+    .select('service_date,raw_billed_vehicles,billed_vehicles,reason,recorded_at,waived_visit_id')
+    .eq('parking_id', parkingId)
+    .order('service_date')
+    .abortSignal(signal);
+  if (error?.code === 'PGRST205' || error?.code === '42P01') {
+    throw new Error('Applique la migration Supabase des corrections ponctuelles de stockage.');
+  }
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => ({
+    serviceDate: row.service_date,
+    rawBilledVehicles: row.raw_billed_vehicles,
+    billedVehicles: row.billed_vehicles,
+    reason: row.reason,
+    recordedAt: row.recorded_at,
+    waivedVisitId: row.waived_visit_id,
+  })) as DailyStorageOverride[];
+}
+
+export async function readCloudVisitBillingOverrides({ client, parkingId }: CloudRegister, signal: AbortSignal) {
+  const { data, error } = await client.from('parking_visit_billing_overrides')
+    .select('visit_id,waive_entry_fee,reason')
+    .eq('parking_id', parkingId)
+    .abortSignal(signal);
+  if (error?.code === 'PGRST205' || error?.code === '42P01') {
+    throw new Error('Applique la migration Supabase des exonérations exceptionnelles de frais d’entrée.');
+  }
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => ({
+    visitId: row.visit_id,
+    waiveEntryFee: row.waive_entry_fee,
+    reason: row.reason,
+  })) as VisitBillingOverride[];
 }
 
 export async function readCloudReports({ client, parkingId }: CloudRegister, signal: AbortSignal) {

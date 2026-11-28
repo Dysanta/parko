@@ -1,7 +1,7 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { billingDate, calculateDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate } from './billing';
+import { billingDate, calculateDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { exportReportCsv, exportReportPdf } from './billingDocument';
 import { readCloudReports, type CloudRegister, type ReportsSnapshot, type Vehicle } from './cloudRegister';
 import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS, VEHICLE_REPORT_FIELDS, type ReportStatus } from './reportData';
@@ -123,13 +123,15 @@ function VehicleReport({ vehicles, asOf }: ReportData) {
   );
 }
 
-function FinanceReport({ vehicles, asOf }: ReportData) {
+function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: ReportData & {
+  storageOverrides: DailyStorageOverride[]; visitOverrides: VisitBillingOverride[];
+}) {
   const { width } = useWindowDimensions();
   const today = billingDate(asOf);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [requestedRate, setRequestedRate] = useState('');
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
-  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate)) : null;
+  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides) : null;
   const money = (value: number | null) => value === null ? 'Tarif à définir' : formatEuros(value);
   const csvMoney = (value: number | null) => value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
   const createRows = (format: (value: number | null) => string) => (finance?.days ?? []).map((day) => [
@@ -159,6 +161,16 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
               <Text style={styles.description}>Stockage · {formatEuros(finance.storageRate)} HT par véhicule et par jour</Text>
             )}
           </View>
+          {finance.statement.storageOverrides.map((override) => (
+            <Text key={override.serviceDate} style={styles.description}>
+              Correction ponctuelle du {override.serviceDate} : {override.billedVehicles} véhicule(s) facturé(s). Motif : {override.reason}
+            </Text>
+          ))}
+          {finance.statement.visits.filter((visit) => visit.waivedEntryFee).map((visit) => (
+            <Text key={`${visit.plate}-${visit.entryDay}`} style={styles.description}>
+              Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
+            </Text>
+          ))}
           {finance.statement.storageDays > 0 && finance.statement.receipts === 0 && (
             <>
               <Text style={styles.label}>Tarif de stockage convenu pour ce relevé</Text>
@@ -201,8 +213,10 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
   );
 }
 
-export function Reports({ kind, cloud, vehicles, asOf, localError }: {
+export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverrides = [], visitOverrides = [] }: {
   kind: ReportKind; cloud?: CloudRegister; vehicles: Vehicle[]; asOf: number; localError: string | null;
+  storageOverrides?: DailyStorageOverride[];
+  visitOverrides?: VisitBillingOverride[];
 }) {
   const [remote, setRemote] = useState<(ReportsSnapshot & { deviceAsOf: number }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -235,7 +249,7 @@ export function Reports({ kind, cloud, vehicles, asOf, localError }: {
       {remote && !problem && <Text style={styles.description}>Données arrêtées au {reportDateTime(remote.asOf)}</Text>}
       {problem ? <Text accessibilityRole="alert" style={styles.error}>{problem}</Text>
         : !data ? <ActivityIndicator accessibilityLabel="Chargement des rapports" color={COLORS.orangeDark} />
-          : kind === 'vehicles' ? <VehicleReport {...data} /> : <FinanceReport {...data} />}
+          : kind === 'vehicles' ? <VehicleReport {...data} /> : <FinanceReport {...data} storageOverrides={storageOverrides} visitOverrides={visitOverrides} />}
     </View>
   );
 }

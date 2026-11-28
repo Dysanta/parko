@@ -10,12 +10,26 @@ export const SERVICES = {
 export type ServiceKind = keyof typeof SERVICES;
 export type VisitService = { id: string; kind: ServiceKind; performedOn: string };
 export type VisitBilling = { services: VisitService[] };
+export type DailyStorageOverride = {
+  serviceDate: string;
+  rawBilledVehicles: number;
+  billedVehicles: number;
+  reason: string;
+  recordedAt?: string;
+  waivedVisitId?: string | null;
+};
+export type VisitBillingOverride = {
+  visitId: string;
+  waiveEntryFee: boolean;
+  reason: string;
+};
 
 export const STORAGE_DAY_LABEL = 'Toute journée civile entamée est due selon le fuseau horaire de cet appareil.';
-const ENTRY_FEE = 800;
-const EXIT_FEE = 700;
+export const ENTRY_FEE = 800;
+export const EXIT_FEE = 700;
 
 type BillableVisit = {
+  id?: string;
   plate: string;
   entryAt: string;
   exitAt: string | null;
@@ -70,6 +84,8 @@ export function calculateStatement(
   month: string,
   asOf: number,
   negotiatedRate: number | null = null,
+  storageOverrides: DailyStorageOverride[] = [],
+  visitOverrides: VisitBillingOverride[] = [],
 ) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     throw new Error('Choisis un mois de facturation valide.');
@@ -81,6 +97,9 @@ export function calculateStatement(
   const end = nextMonth.getTime() / dayMs;
   const today = billingDate(asOf);
   const inMonth = (date: string) => date.startsWith(`${month}-`);
+  const storageWaivers = new Map(storageOverrides
+    .filter((override) => override.waivedVisitId)
+    .map((override) => [override.waivedVisitId as string, override.serviceDate]));
 
   const visits = vehicles.flatMap((visit) => {
     const entered = Date.parse(visit.entryAt);
@@ -96,32 +115,50 @@ export function calculateStatement(
     }
     const storageStart = Math.max(start, dayIndex(entryDay));
     const storageEnd = Math.min(end, endOfPresence);
-    const days = Math.max(0, storageEnd - storageStart);
+    const rawDays = Math.max(0, storageEnd - storageStart);
+    const waivedStorageDate = visit.id ? storageWaivers.get(visit.id) ?? null : null;
+    const waivedStorageIndex = waivedStorageDate ? dayIndex(waivedStorageDate) : null;
+    const days = Math.max(0, rawDays - (waivedStorageIndex !== null
+      && waivedStorageIndex >= storageStart && waivedStorageIndex < storageEnd ? 1 : 0));
     const received = inMonth(entryDay) ? 1 : 0;
     const released = exitDay && inMonth(exitDay) ? 1 : 0;
     const services = (visit.billing?.services ?? []).filter(
       ({ performedOn }) => inMonth(performedOn) && performedOn <= today,
     );
+    const visitOverride = visitOverrides.find((override) => override.visitId === visit.id && override.waiveEntryFee);
     if (!days && !received && !released && !services.length) return [];
 
     return [{
       plate: visit.plate, entryDay, exitDay, days, received, released, services, storageStart, storageEnd,
-      servicesAndMovements: received * ENTRY_FEE + released * EXIT_FEE
+      waivedEntryFee: Boolean(visitOverride),
+      waivedStorageDate,
+      adjustmentReason: visitOverride?.reason ?? null,
+      servicesAndMovements: (received && !visitOverride ? ENTRY_FEE : 0) + released * EXIT_FEE
         + services.reduce((sum, service) => sum + SERVICES[service.kind].cents, 0),
     }];
   });
 
   const total = (key: 'days' | 'received' | 'released') => visits.reduce((sum, visit) => sum + visit[key], 0);
   const receipts = total('received');
-  const days = total('days');
+  const rawStorageDays = total('days');
+  const applicableOverrides = storageOverrides.filter(({ serviceDate, billedVehicles, rawBilledVehicles }) =>
+    serviceDate.startsWith(`${month}-`) && serviceDate <= today
+      && Number.isSafeInteger(billedVehicles) && billedVehicles >= 0
+      && Number.isSafeInteger(rawBilledVehicles) && rawBilledVehicles >= 0,
+  );
+  const storageAdjustment = applicableOverrides.filter((override) => !override.waivedVisitId).reduce((sum, override) => {
+    return sum + override.billedVehicles - override.rawBilledVehicles;
+  }, 0);
+  const days = Math.max(0, rawStorageDays + storageAdjustment);
   const releases = total('released');
+  const billableEntries = visits.reduce((sum, visit) => sum + (visit.received && !visit.waivedEntryFee ? 1 : 0), 0);
   const agreedRate = negotiatedRate !== null && Number.isSafeInteger(negotiatedRate) && negotiatedRate > 0
     ? negotiatedRate : null;
   const rate = receipts === 0 ? agreedRate : receipts <= 100 ? 199 : 170;
   const needsRate = days > 0 && rate === null;
   const rows = [
     { label: 'Stockage', quantity: days, unit: 'jour-véhicule', rate },
-    { label: 'Réception et rangement', quantity: total('received'), unit: 'entrée', rate: ENTRY_FEE },
+    { label: 'Réception et rangement', quantity: billableEntries, unit: 'entrée facturable', rate: ENTRY_FEE },
     { label: 'Sortie et mise à disposition', quantity: releases, unit: 'sortie', rate: EXIT_FEE },
     ...Object.entries(SERVICES).map(([kind, service]) => ({
       label: service.label,
@@ -132,6 +169,7 @@ export function calculateStatement(
   ];
   return {
     month, asOf, rows, receipts, releases, storageDays: days, storageRate: rate, needsRate,
+    storageOverrides: applicableOverrides,
     visits: visits.map(({ servicesAndMovements, ...visit }) => ({
       ...visit,
       cents: visit.days && rate === null ? null : servicesAndMovements + visit.days * (rate ?? 0),
@@ -142,8 +180,11 @@ export function calculateStatement(
 
 export type Statement = ReturnType<typeof calculateStatement>;
 
-export function calculateDailyFinance(vehicles: BillableVisit[], month: string, asOf: number, rate?: number | null) {
-  const statement = calculateStatement(vehicles, month, asOf, rate);
+export function calculateDailyFinance(
+  vehicles: BillableVisit[], month: string, asOf: number, rate?: number | null,
+  storageOverrides: DailyStorageOverride[] = [], visitOverrides: VisitBillingOverride[] = [],
+) {
+  const statement = calculateStatement(vehicles, month, asOf, rate, storageOverrides, visitOverrides);
   const today = billingDate(asOf);
   const first = dayIndex(`${month}-01`);
   const storageRate = statement.storageRate;
@@ -153,20 +194,25 @@ export function calculateDailyFinance(vehicles: BillableVisit[], month: string, 
     const date = new Date(index * dayMs).toISOString().slice(0, 10);
     if (!date.startsWith(`${month}-`) || date > today) break;
     let entries = 0;
+    let billableEntries = 0;
     let exits = 0;
-    let stored = 0;
+    let rawStored = 0;
     let present = 0;
     let services = 0;
     for (const visit of statement.visits) {
-      if (visit.entryDay === date) entries += 1;
+      if (visit.entryDay === date) {
+        entries += 1;
+        if (!visit.waivedEntryFee) billableEntries += 1;
+      }
       if (visit.exitDay === date) exits += 1;
-      if (index >= visit.storageStart && index < visit.storageEnd) stored += 1;
+      if (index >= visit.storageStart && index < visit.storageEnd && visit.waivedStorageDate !== date) rawStored += 1;
       if (visit.entryDay <= date && (visit.exitDay === null || visit.exitDay > date)) present += 1;
       for (const service of visit.services) {
         if (service.performedOn === date) services += SERVICES[service.kind].cents;
       }
     }
-    const entryRevenue = entries * ENTRY_FEE;
+    const stored = storageOverrides.find((override) => override.serviceDate === date)?.billedVehicles ?? rawStored;
+    const entryRevenue = billableEntries * ENTRY_FEE;
     const exitRevenue = exits * EXIT_FEE;
     const storageRevenue = storageRate === null && stored ? null : stored * (storageRate ?? 0);
     const total = storageRevenue === null ? null : entryRevenue + exitRevenue + storageRevenue + services;

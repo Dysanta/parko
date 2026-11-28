@@ -29,6 +29,8 @@ import {
   readCloudAccess,
   readCloudBilling,
   readCloudRegister,
+  readCloudStorageOverrides,
+  readCloudVisitBillingOverrides,
   registerCloudEntry,
   removeCloudEntryPhoto,
   saveCloudService,
@@ -38,7 +40,7 @@ import {
   type PhotoCache,
   type Vehicle,
 } from './cloudRegister';
-import { billingDate } from './billing';
+import { billingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { Choice, StatementPanel, VisitBillingPanel, type BillingAction } from './BillingPanels';
 import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './VehiclePanels';
 import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
@@ -346,6 +348,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
+  const [storageOverrides, setStorageOverrides] = useState<DailyStorageOverride[]>([]);
+  const [visitBillingOverrides, setVisitBillingOverrides] = useState<VisitBillingOverride[]>([]);
   const [showStatement, setShowStatement] = useState(false);
   const [billingVisitId, setBillingVisitId] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -408,9 +412,15 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 
     async function refresh() {
       try {
-        const [loaded, billing] = await Promise.all([
+        const [loaded, billing, overrides, visitOverrides] = await Promise.all([
           readCloudRegister(cloudRegister, cache, controller.signal),
           readCloudBilling(cloudRegister, controller.signal)
+            .then((data) => ({ data, error: null }))
+            .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
+          readCloudStorageOverrides(cloudRegister, controller.signal)
+            .then((data) => ({ data, error: null }))
+            .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
+          readCloudVisitBillingOverrides(cloudRegister, controller.signal)
             .then((data) => ({ data, error: null }))
             .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
         ]);
@@ -418,7 +428,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         setVehicles(loaded.vehicles.map((vehicle) => ({ ...vehicle, billing: billing.data?.get(vehicle.id) })));
         setCapacity(loaded.dedicatedCapacity);
         setNow(Date.now());
-        setBillingError(billing.error);
+        setStorageOverrides(overrides.data ?? []);
+        setVisitBillingOverrides(visitOverrides.data ?? []);
+        setBillingError(billing.error ?? overrides.error ?? visitOverrides.error);
         setLoadError(null);
       } catch (problem) {
         if (controller.signal.aborted) return;
@@ -945,7 +957,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
           keyboardShouldPersistTaps="handled"
         >
           {selectedTab !== 'parking' ? (
-            <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now}
+            <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now} storageOverrides={storageOverrides}
+              visitOverrides={visitBillingOverrides}
               localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
           ) : (
             <>
@@ -1159,7 +1172,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       )}
       {canManage && showStatement && (
         <StatementPanel
-          vehicles={vehicles} asOf={now} unavailable={billingUnavailable}
+          vehicles={vehicles} asOf={now} unavailable={billingUnavailable} storageOverrides={storageOverrides}
+          visitOverrides={visitBillingOverrides}
           onClose={() => setShowStatement(false)}
         />
       )}

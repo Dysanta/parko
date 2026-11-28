@@ -5,7 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import type { Vehicle } from './cloudRegister';
 import {
   billingDate, calculateStatement, formatEuros, parseRate, SERVICES, STORAGE_DAY_LABEL,
-  validBillingDate, type ServiceKind, type VisitService,
+  validBillingDate, type DailyStorageOverride, type ServiceKind, type VisitBillingOverride, type VisitService,
 } from './billing';
 import { exportStatement } from './billingDocument';
 import { COLORS } from './theme';
@@ -48,8 +48,10 @@ export function Choice({ label, selected, disabled, destructive, onPress }: {
   );
 }
 
-export function StatementPanel({ vehicles, asOf, unavailable, onClose }: {
+export function StatementPanel({ vehicles, asOf, unavailable, onClose, storageOverrides = [], visitOverrides = [] }: {
   vehicles: Vehicle[]; asOf: number; unavailable: string | null; onClose: () => void;
+  storageOverrides?: DailyStorageOverride[];
+  visitOverrides?: VisitBillingOverride[];
 }) {
   const [month, setMonth] = useState(() => billingDate(asOf).slice(0, 7));
   const [customRate, setCustomRate] = useState('');
@@ -57,7 +59,7 @@ export function StatementPanel({ vehicles, asOf, unavailable, onClose }: {
   const [exporting, setExporting] = useState(false);
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= billingDate(asOf).slice(0, 7);
   const report = !unavailable && validMonth
-    ? calculateStatement(vehicles, month, asOf, parseRate(customRate))
+    ? calculateStatement(vehicles, month, asOf, parseRate(customRate), storageOverrides, visitOverrides)
     : null;
 
   async function exportPdf() {
@@ -95,6 +97,16 @@ export function StatementPanel({ vehicles, asOf, unavailable, onClose }: {
                 <Text style={styles.label}>{report.total === null ? 'Total HT en attente du tarif de stockage' : `Total HT · ${formatEuros(report.total)}`}</Text>
                 <Text style={styles.description}>{report.receipts} entrées effectives dans le mois · {report.visits.length} séjours concernés</Text>
               </View>
+              {report.storageOverrides.map((override) => (
+                <Text key={override.serviceDate} style={styles.description}>
+                  Correction ponctuelle du {override.serviceDate} : {override.rawBilledVehicles} → {override.billedVehicles} véhicule(s) facturé(s). Motif : {override.reason}
+                </Text>
+              ))}
+              {report.visits.filter((visit) => visit.waivedEntryFee).map((visit) => (
+                <Text key={`${visit.plate}-${visit.entryDay}`} style={styles.description}>
+                  Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
+                </Text>
+              ))}
               {report.rows[0].quantity > 0 && report.receipts === 0 && (
                 <>
                   <Text style={styles.label}>Stockage reporté sans entrée ce mois-ci · tarif spécifique</Text>
