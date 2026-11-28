@@ -1,5 +1,15 @@
 export const DEFAULT_CAPACITY = 200;
 export const AISLES = ['A', 'B', 'C'];
+export const VEHICLE_MAKES = [
+  'Acura', 'Alfa Romeo', 'Aston Martin', 'Audi', 'BAIC', 'Bentley', 'BMW', 'BYD', 'Cadillac', 'Changan',
+  'Chery', 'Chevrolet', 'Chrysler', 'Citroën', 'Cupra', 'Dacia', 'Daewoo', 'Daihatsu', 'Dodge', 'Dongfeng',
+  'DS Automobiles', 'Fiat', 'Ford', 'Foton', 'GAC', 'Geely', 'Genesis', 'GMC', 'Great Wall', 'Haval', 'Honda',
+  'Hyundai', 'Infiniti', 'Isuzu', 'Iveco', 'JAC', 'Jaguar', 'Jeep', 'Jetour', 'Kia', 'Lamborghini', 'Lancia',
+  'Land Rover', 'Lexus', 'Lincoln', 'Lotus', 'Mahindra', 'Maserati', 'Mazda', 'McLaren', 'Mercedes-Benz', 'MG',
+  'Mini', 'Mitsubishi', 'Nissan', 'Opel', 'Peugeot', 'Polestar', 'Porsche', 'Proton', 'Renault', 'Rolls-Royce',
+  'Rover', 'Saab', 'Seat', 'Škoda', 'Smart', 'SsangYong', 'Subaru', 'Suzuki', 'Tata', 'Tesla', 'Toyota',
+  'Vauxhall', 'VinFast', 'Volkswagen', 'Volvo', 'Wuling',
+];
 
 export type VehicleDetails = {
   plate?: string;
