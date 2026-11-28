@@ -44,7 +44,7 @@ import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './Vehic
 import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
-import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, findReleaseDocumentsForFilter, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
+import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
 import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
 import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { COLORS } from './theme';
@@ -530,17 +530,21 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     setIsFilteringByBon(true);
     setBonFilterError('');
     try {
-      const documents = await findReleaseDocumentsForFilter(query, cloud);
-      const reference = normalizeReference(query);
-      const assignedVehicles = vehicles.filter((vehicle) => normalizeReference(vehicle.loadingNote ?? '') === reference);
-      const references = documents.length
-        ? documents.map((document) => normalizeReference(document.reference))
-        : assignedVehicles.length ? [reference] : [];
+      const loadingDocuments = await findLoadingDocumentsForFilter(query, cloud);
+      const releaseDocuments = (await Promise.all(loadingDocuments
+        .filter((item) => item.exitDocumentNumber !== null)
+        .map((item) => readReleaseDocument(item.exitDocumentNumber!, cloud))))
+        .filter((document): document is ReleaseDocument => !!document);
+      const loadingReferences = loadingDocuments.map((item) => normalizeReference(item.document.reference));
+      const loadingPlates = new Set(loadingDocuments.flatMap((item) => item.document.vehicles.map((vehicle) => vehicle.plate)));
       const visitIds = [...new Set([
-        ...documents.flatMap((document) => document.rows.map((row) => row.visitId)),
-        ...assignedVehicles.map((vehicle) => vehicle.id),
+        ...releaseDocuments.flatMap((document) => document.rows.map((row) => row.visitId)),
+        ...vehicles.filter((vehicle) => !vehicle.exitAt && loadingPlates.has(vehicle.plate)).map((vehicle) => vehicle.id),
       ])];
-      const labels = documents.map((document) => `N° ${formatReleaseNumber(document.number)} · ${document.reference}`);
+      const labels = loadingDocuments.map((item) => item.exitDocumentNumber
+        ? `${item.document.reference} · bon de sortie n° ${formatReleaseNumber(item.exitDocumentNumber)}`
+        : `${item.document.reference} · bon de sortie à créer`);
+      const references = loadingReferences;
       setBonFilter({ visitIds, references, label: labels.join(' / ') || query });
       setSearch('');
     } catch (error) {
@@ -1029,9 +1033,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
               placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
             />
-            <Text style={styles.bonFilterLabel}>Filtrer par bon d’enlèvement · numéro ou référence</Text>
+            <Text style={styles.bonFilterLabel}>Filtrer par bon de chargement · numéro ou référence</Text>
             <TextInput
-              accessibilityLabel="Numéro ou référence du bon d’enlèvement"
+              accessibilityLabel="Numéro ou référence du bon de chargement"
               value={bonFilterSearch}
               onChangeText={(value) => {
                 setBonFilterSearch(value);
@@ -1086,7 +1090,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                   {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
                 </Text>
                 <Text style={styles.emptyDescription}>
-                  {bonFilter ? 'Aucun véhicule n’est associé à ce bon d’enlèvement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                  {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
                     ? loadError
                       ? 'Aucun véhicule présent ne peut être affiché.'
                       : 'Enregistrez une entrée pour commencer le suivi.'

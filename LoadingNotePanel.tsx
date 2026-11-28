@@ -7,7 +7,7 @@ import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportLoadingRelease } from './billingDocument';
 import type { CloudRegister, Vehicle } from './cloudRegister';
-import { cancelReleaseDocument, deleteReleaseDocument, issueReleaseDocument, listReleaseDocuments, readReleaseDocument } from './loadingDocuments';
+import { cancelReleaseDocument, deleteReleaseDocument, issueReleaseDocument, listLoadingDocuments, listReleaseDocuments, readReleaseDocument, saveLoadingDocument, type SavedLoadingDocument } from './loadingDocuments';
 import { formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
 import { normalizeReference, validLoadingNote } from './vehicleDetails';
 import { COLORS } from './theme';
@@ -36,6 +36,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
   const [manual, setManual] = useState(false);
   const [search, setSearch] = useState('');
   const [numberInput, setNumberInput] = useState('');
+  const [savedLoadingRevision, setSavedLoadingRevision] = useState(0);
   const [pendingAction, setPendingAction] = useState<'cancel' | 'delete' | null>(null);
   const [deletedNumber, setDeletedNumber] = useState<number | null>(null);
   const working = useRef(false);
@@ -145,7 +146,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     setError(null);
   }
 
-  async function save() {
+  function prepareLoadingNote(requirePickupLocation: boolean) {
     if (!note || conflict) return;
     const frenchDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(note.pickupDate.trim());
     const pickupDate = frenchDate ? `${frenchDate[3]}-${frenchDate[2]}-${frenchDate[1]}` : note.pickupDate.trim();
@@ -154,8 +155,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
       pickupLocation: note.pickupLocation.trim(),
       vehicles: note.vehicles.map((vehicle) => ({ ...vehicle, makeModel: vehicle.makeModel.trim() })),
     };
-    if (!validLoadingNote(reference) || !loading.lot || !loading.transport || !loading.pickupLocation || !validBillingDate(pickupDate)) {
-      throw new Error('Renseigne le bon, le lot, l’ensemble constitué, le lieu et une date d’enlèvement valide.');
+    if (!validLoadingNote(reference) || !loading.lot || !loading.transport ||
+      (requirePickupLocation && !loading.pickupLocation) || !validBillingDate(pickupDate)) {
+      throw new Error(requirePickupLocation
+        ? 'Renseigne le bon, le lot, l’ensemble constitué, le lieu et une date d’enlèvement valide.'
+        : 'Renseigne le numéro du bon, le lot, l’ensemble constitué et une date d’enlèvement valide.');
     }
     const count = loading.vehicles.length;
     if (count < 1 || count > 200) {
@@ -167,6 +171,23 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     if (loading.vehicles.some((vehicle) => !vehicle.makeModel)) {
       throw new Error('Renseigne la marque ou le modèle de chaque véhicule.');
     }
+    return loading;
+  }
+
+  async function saveLoading() {
+    const loading = prepareLoadingNote(false);
+    if (!loading) return;
+    await saveLoadingDocument(loading, cloud);
+    setSavedLoadingRevision((value) => value + 1);
+    setNote(null);
+    setDocument(null);
+    setManual(false);
+    setSearch('');
+  }
+
+  async function createExitDocument() {
+    const loading = prepareLoadingNote(true);
+    if (!loading) return;
     const previous = document ?? await readReleaseDocument(reference, cloud);
     if (previous && !sameLoadingNote(loading, previous)) {
       throw new Error('Un document différent existe déjà pour ce numéro de chargement.');
@@ -175,8 +196,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     if (!previous && unmatched) {
       throw new Error(`${unmatched.vehicle.plate} · ${unmatched.error}`);
     }
+    if (!previous) await saveLoadingDocument(loading, cloud);
+    if (!previous) setSavedLoadingRevision((value) => value + 1);
     const saved = previous?.pickupLocation ? previous : await issueReleaseDocument(loading, cloud);
     showDocument(saved, loading.pickupLocation);
+    setSavedLoadingRevision((value) => value + 1);
   }
 
   return (
@@ -211,6 +235,16 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
           <Choice label={busy ? 'Traitement en cours…' : 'Importer le bon de chargement PDF'}
             onPress={() => void run(load)} disabled={busy} selected />
           <Choice label="Saisir un bon manuellement" onPress={startManual} disabled={busy} />
+          <SavedLoadingDocuments cloud={cloud} disabled={busy} refresh={savedLoadingRevision}
+            onOpen={(saved) => void run(async () => {
+              const savedRelease = saved.exitDocumentNumber === null ? undefined
+                : await readReleaseDocument(saved.exitDocumentNumber, cloud);
+              setNote({ ...saved.document, announcedCount: String(saved.document.vehicles.length) });
+              setDocument(savedRelease ?? null);
+              setManual(false);
+              setSearch('');
+              setPendingAction(null);
+            })} />
         </>
       )}
       {document && (
@@ -327,10 +361,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
               disabled={busy} selected onPress={() => void run(() => exportLoadingRelease(readyDocument))} />
           ) : !document?.cancelledAt && (
             <>
-              {error && !document ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-              <Choice label={document ? 'Compléter le lieu d’enlèvement' : 'Enregistrer le bon de sortie'}
+              {!document && <Choice label="Enregistrer le bon de chargement" disabled={busy || !canConfirm || conflict}
+                onPress={() => void run(saveLoading)} />}
+              <Choice label={document ? 'Compléter le lieu d’enlèvement' : 'Créer le bon de sortie'}
                 disabled={busy || !canConfirm || conflict || (!document && !note.vehicles.length)}
-                selected onPress={() => void run(save)} />
+                selected onPress={() => void run(createExitDocument)} />
             </>
           )}
         </>
@@ -389,6 +424,53 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
             <Choice label="Afficher les bons précédents" disabled={disabled}
               onPress={() => { setLoading(true); setCursor(next); }} /> : null
       )}
+    </>
+  );
+}
+
+function SavedLoadingDocuments({ cloud, disabled, refresh, onOpen }: {
+  cloud?: CloudRegister; disabled: boolean; refresh: number; onOpen: (document: SavedLoadingDocument) => void;
+}) {
+  const [documents, setDocuments] = useState<SavedLoadingDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(undefined);
+    void listLoadingDocuments(cloud).then((saved) => {
+      if (active) setDocuments(saved);
+    }).catch((problem: unknown) => {
+      if (active) setError(problem instanceof Error ? problem.message : 'Impossible de charger les bons de chargement.');
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [cloud, refresh, attempt]);
+
+  return (
+    <>
+      <Text style={styles.heading}>Bons de chargement enregistrés</Text>
+      {documents.map((saved) => (
+        <Choice key={saved.document.reference}
+          label={`${saved.document.reference} · ${saved.document.lot}\n${saved.document.vehicles.length} véhicule(s) · ${saved.exitDocumentNumber === null
+            ? 'Bon de sortie à créer' : `Bon de sortie n° ${formatReleaseNumber(saved.exitDocumentNumber)} généré`}`}
+          disabled={disabled} onPress={() => onOpen(saved)} />
+      ))}
+      {loading ? <Text style={styles.detail}>Chargement des bons de chargement…</Text> : null}
+      {error ? (
+        <>
+          <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+          <Choice label="Réessayer" disabled={disabled || loading} onPress={() => {
+            setError(undefined);
+            setAttempt((value) => value + 1);
+          }} />
+        </>
+      ) : !loading && documents.length === 0 ? (
+        <Text style={styles.detail}>Aucun bon de chargement enregistré.</Text>
+      ) : null}
     </>
   );
 }

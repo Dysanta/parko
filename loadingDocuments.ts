@@ -8,10 +8,13 @@ import { loadLocalRegister, withLocalRegisterWrite } from './localRegister';
 import { registerStorageKey } from './registerEnvironment';
 
 const documentKey = registerStorageKey('@stationnement/exit-documents');
+const loadingDocumentKey = registerStorageKey('@stationnement/loading-documents');
 const releaseSequenceKey = registerStorageKey('@stationnement/exit-document-sequence');
 const reservationVersionKey = registerStorageKey('@stationnement/exit-reservations-v1');
 const releasePageSize = 25;
 let releaseWrite = Promise.resolve();
+
+export type SavedLoadingDocument = { document: LoadingNote; exitDocumentNumber: number | null };
 
 export function withLocalReleaseWrite<T>(write: () => Promise<T>) {
   if (typeof navigator !== 'undefined' && navigator.locks) {
@@ -93,6 +96,99 @@ export async function listReleaseDocuments(cloud?: CloudRegister, before?: numbe
   };
 }
 
+function checkLoadingDocumentRead(error: { code: string; message: string } | null) {
+  if (error?.code === 'PGRST205' || error?.code === '42P01') {
+    throw new Error('Applique la migration Supabase 017 pour accéder aux bons de chargement.');
+  }
+  if (error) throw new Error(error.message);
+}
+
+export async function listLoadingDocuments(cloud?: CloudRegister): Promise<SavedLoadingDocument[]> {
+  if (!cloud) {
+    return withLocalReleaseWrite(async () => {
+      const stored = await AsyncStorage.getItem(loadingDocumentKey);
+      const documents = stored ? JSON.parse(stored) as SavedLoadingDocument[] : [];
+      const references = new Set(documents.map((item) => item.document.reference));
+      const legacy = (await migrateLocalDocuments()).filter((item) => !references.has(item.reference)).map((item) => ({
+        document: {
+          reference: item.reference,
+          lot: item.lot,
+          pickupDate: item.pickupDate,
+          pickupLocation: item.pickupLocation ?? '',
+          transport: item.transport,
+          vehicles: item.rows.map(({ plate, makeModel }) => ({ plate, makeModel })),
+        },
+        exitDocumentNumber: item.number,
+      }));
+      const combined = [...legacy, ...documents];
+      if (legacy.length) await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify(combined));
+      return combined;
+    });
+  }
+  const documents: SavedLoadingDocument[] = [];
+  const pageSize = 250;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await cloud.client.from('parking_loading_documents')
+      .select('document,exit_document_number').eq('parking_id', cloud.parkingId)
+      .order('updated_at', { ascending: false }).range(offset, offset + pageSize - 1);
+    checkLoadingDocumentRead(error);
+    documents.push(...(data ?? []).map((row) => ({
+      document: row.document as LoadingNote,
+      exitDocumentNumber: row.exit_document_number as number | null,
+    })));
+    if ((data?.length ?? 0) < pageSize) return documents;
+  }
+}
+
+export async function saveLoadingDocument(note: LoadingNote, cloud?: CloudRegister) {
+  if (cloud) {
+    const { data, error } = await cloud.client.rpc('save_parking_loading_document', {
+      target_parking: cloud.parkingId,
+      loading: note,
+    });
+    if (error?.code === 'PGRST202') {
+      throw new Error('Applique la migration Supabase 017 pour enregistrer les bons de chargement.');
+    }
+    if (error) throw new Error(error.message);
+    return data as SavedLoadingDocument;
+  }
+  return withLocalReleaseWrite(async () => {
+    const stored = await AsyncStorage.getItem(loadingDocumentKey);
+    const documents = stored ? JSON.parse(stored) as SavedLoadingDocument[] : [];
+    const previous = documents.find((item) => item.document.reference === note.reference);
+    if (previous?.exitDocumentNumber && JSON.stringify(previous.document) !== JSON.stringify(note)) {
+      throw new Error('Ce bon de chargement est déjà associé à un bon de sortie et ne peut plus être modifié.');
+    }
+    const saved = { document: note, exitDocumentNumber: previous?.exitDocumentNumber ?? null };
+    await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify([
+      saved,
+      ...documents.filter((item) => item.document.reference !== note.reference),
+    ]));
+    return saved;
+  });
+}
+
+export async function findLoadingDocumentsForFilter(query: string, cloud?: CloudRegister) {
+  const normalizedQuery = query.normalize('NFKC').trim().toUpperCase();
+  if (!normalizedQuery) return [];
+  const documents = await listLoadingDocuments(cloud);
+  return documents.filter((item) => item.document.reference === normalizedQuery ||
+    (/^\d+$/.test(normalizedQuery) && item.exitDocumentNumber === Number(normalizedQuery)));
+}
+
+export async function markLoadingDocumentExitCreated(reference: string, number: number, document?: LoadingNote) {
+  await withLocalReleaseWrite(async () => {
+    const stored = await AsyncStorage.getItem(loadingDocumentKey);
+    if (!stored) return;
+    const documents = JSON.parse(stored) as SavedLoadingDocument[];
+    await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify(documents.map((item) =>
+      item.document.reference === reference
+        ? { ...item, document: document ?? item.document, exitDocumentNumber: number }
+        : item,
+    )));
+  });
+}
+
 export async function readReleaseDocument(reference: string | number, cloud?: CloudRegister) {
   const byNumber = typeof reference === 'number';
   if (!cloud) return (await withLocalReleaseWrite(migrateLocalDocuments)).find((document) => byNumber ? document.number === reference
@@ -103,19 +199,6 @@ export async function readReleaseDocument(reference: string | number, cloud?: Cl
     : query.eq('reference', reference).is('cancelled_at', null)).maybeSingle();
   checkReleaseRead(error);
   return data ? data.document as ReleaseDocument : undefined;
-}
-
-export async function findReleaseDocumentsForFilter(reference: string, cloud?: CloudRegister) {
-  const normalizedReference = reference.normalize('NFKC').trim().toUpperCase();
-  if (!normalizedReference) return [];
-  const lookups: Promise<ReleaseDocument | undefined>[] = [readReleaseDocument(normalizedReference, cloud)];
-  if (/^\d+$/.test(normalizedReference)) lookups.push(readReleaseDocument(Number(normalizedReference), cloud));
-  const documents = await Promise.all(lookups);
-  const unique = new Map<number, ReleaseDocument>();
-  for (const document of documents) {
-    if (document && !document.cancelledAt) unique.set(document.number, document);
-  }
-  return [...unique.values()];
 }
 
 export async function confirmCloudRelease(number: number, cloud: CloudRegister): Promise<string> {
@@ -182,6 +265,13 @@ export async function deleteReleaseDocument(number: number, cloud?: CloudRegiste
     // Persist the high-water mark before deleting a document so its number cannot be reissued.
     await AsyncStorage.setItem(releaseSequenceKey, String(await latestLocalReleaseNumber(documents)));
     await AsyncStorage.setItem(documentKey, JSON.stringify(documents.filter((item) => item.number !== number)));
+    const loadingStored = await AsyncStorage.getItem(loadingDocumentKey);
+    if (loadingStored) {
+      const loadingDocuments = JSON.parse(loadingStored) as SavedLoadingDocument[];
+      await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify(loadingDocuments.map((item) =>
+        item.exitDocumentNumber === number ? { ...item, exitDocumentNumber: null } : item,
+      )));
+    }
   });
 }
 
@@ -227,10 +317,12 @@ export async function issueReleaseDocument(note: LoadingNote, cloud?: CloudRegis
     if (error) throw new Error(error.message);
     return data as ReleaseDocument;
   }
-  return withLocalReleaseWrite(async () => {
+  const saved = await withLocalReleaseWrite(async () => {
     const { vehicles } = await withLocalRegisterWrite(loadLocalRegister);
     return issueLocalRelease(note, vehicles);
   });
+  await markLoadingDocumentExitCreated(note.reference, saved.number, note);
+  return saved;
 }
 
 async function issueLocalRelease(note: LoadingNote, registry: Vehicle[]) {
