@@ -105,6 +105,19 @@ export async function readReleaseDocument(reference: string | number, cloud?: Cl
   return data ? data.document as ReleaseDocument : undefined;
 }
 
+export async function findReleaseDocumentsForFilter(reference: string, cloud?: CloudRegister) {
+  const normalizedReference = reference.normalize('NFKC').trim().toUpperCase();
+  if (!normalizedReference) return [];
+  const lookups: Promise<ReleaseDocument | undefined>[] = [readReleaseDocument(normalizedReference, cloud)];
+  if (/^\d+$/.test(normalizedReference)) lookups.push(readReleaseDocument(Number(normalizedReference), cloud));
+  const documents = await Promise.all(lookups);
+  const unique = new Map<number, ReleaseDocument>();
+  for (const document of documents) {
+    if (document && !document.cancelledAt) unique.set(document.number, document);
+  }
+  return [...unique.values()];
+}
+
 export async function confirmCloudRelease(number: number, cloud: CloudRegister): Promise<string> {
   const { data, error } = await cloud.client.rpc('confirm_parking_exit_document', {
     target_parking: cloud.parkingId, release_number: number,

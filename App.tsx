@@ -44,9 +44,9 @@ import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './Vehic
 import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
-import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
+import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, findReleaseDocumentsForFilter, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
 import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
-import type { ReleaseDocument } from './loadingNote';
+import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { COLORS } from './theme';
 import { KeyboardViewport } from './KeyboardViewport';
 import { KeyboardDialog } from './KeyboardDialog';
@@ -333,6 +333,10 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [filter, setFilter] = useState<VehicleFilter>('active');
   const [search, setSearch] = useState('');
+  const [bonFilterSearch, setBonFilterSearch] = useState('');
+  const [bonFilter, setBonFilter] = useState<{ visitIds: string[]; references: string[]; label: string } | null>(null);
+  const [isFilteringByBon, setIsFilteringByBon] = useState(false);
+  const [bonFilterError, setBonFilterError] = useState('');
   const [capacity, setCapacity] = useState(DEFAULT_CAPACITY);
   const [entryDetails, setEntryDetails] = useState(() => detailsForm());
   const [detailVisitId, setDetailVisitId] = useState<string | null>(null);
@@ -485,7 +489,12 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   );
   const referenceSearch = normalizeReference(search);
   const plateSearch = normalizePlate(search);
-  const visibleVehicles = (filter === 'active' ? activeVehicles : historyVehicles).filter((vehicle) =>
+  const bonVisitIds = bonFilter ? new Set(bonFilter.visitIds) : null;
+  const bonReferences = bonFilter ? new Set(bonFilter.references) : null;
+  const vehiclesForFilter = bonFilter ? vehicles.filter((vehicle) =>
+    bonVisitIds?.has(vehicle.id) || bonReferences?.has(normalizeReference(vehicle.loadingNote ?? '')),
+  ) : filter === 'active' ? activeVehicles : historyVehicles;
+  const visibleVehicles = vehiclesForFilter.filter((vehicle) =>
     !referenceSearch || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
     (vehicle.keyNumber ?? '').includes(referenceSearch),
   );
@@ -513,6 +522,38 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     setEntryTimeText('');
     setEntryDetails(detailsForm());
     setEntryPhotos({});
+  }
+
+  async function applyBonFilter() {
+    const query = bonFilterSearch.trim();
+    if (!query || isFilteringByBon) return;
+    setIsFilteringByBon(true);
+    setBonFilterError('');
+    try {
+      const documents = await findReleaseDocumentsForFilter(query, cloud);
+      const reference = normalizeReference(query);
+      const assignedVehicles = vehicles.filter((vehicle) => normalizeReference(vehicle.loadingNote ?? '') === reference);
+      const references = documents.length
+        ? documents.map((document) => normalizeReference(document.reference))
+        : assignedVehicles.length ? [reference] : [];
+      const visitIds = [...new Set([
+        ...documents.flatMap((document) => document.rows.map((row) => row.visitId)),
+        ...assignedVehicles.map((vehicle) => vehicle.id),
+      ])];
+      const labels = documents.map((document) => `N° ${formatReleaseNumber(document.number)} · ${document.reference}`);
+      setBonFilter({ visitIds, references, label: labels.join(' / ') || query });
+      setSearch('');
+    } catch (error) {
+      setBonFilterError(getErrorMessage(error));
+    } finally {
+      setIsFilteringByBon(false);
+    }
+  }
+
+  function clearBonFilter() {
+    setBonFilter(null);
+    setBonFilterSearch('');
+    setBonFilterError('');
   }
 
   function toggleManualEntryDate() {
@@ -988,7 +1029,35 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
               placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
             />
-            <View style={styles.filterBar}>
+            <Text style={styles.bonFilterLabel}>Filtrer par bon d’enlèvement · numéro ou référence</Text>
+            <TextInput
+              accessibilityLabel="Numéro ou référence du bon d’enlèvement"
+              value={bonFilterSearch}
+              onChangeText={(value) => {
+                setBonFilterSearch(value);
+                setBonFilterError('');
+              }}
+              onSubmitEditing={() => void applyBonFilter()}
+              placeholder="Ex. 000001 ou BOTP001"
+              autoCorrect={false}
+              style={styles.plateResult}
+            />
+            <Choice
+              label={isFilteringByBon ? 'Recherche du bon…' : 'Filtrer les véhicules par ce bon'}
+              disabled={isFilteringByBon || isLoading || !bonFilterSearch.trim()}
+              onPress={() => void applyBonFilter()}
+              selected={!!bonFilter}
+            />
+            {bonFilterError ? <Text accessibilityRole="alert" style={styles.storageError}>{bonFilterError}</Text> : null}
+            {bonFilter && (
+              <>
+                <Text style={styles.sectionSubtitle}>
+                  {bonFilter.label} · {visibleVehicles.length} véhicule(s) liés, présents ou sortis
+                </Text>
+                <Choice label="Effacer le filtre du bon" onPress={clearBonFilter} />
+              </>
+            )}
+            {!bonFilter && <View style={styles.filterBar}>
               <FilterButton
                 label="En cours"
                 count={activeVehicles.length}
@@ -1001,7 +1070,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                 selected={filter === 'history'}
                 onPress={() => setFilter('history')}
               />
-            </View>
+            </View>}
 
             {isLoading ? (
               <View style={styles.loadingState}>
@@ -1014,16 +1083,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                   <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
                 </View>
                 <Text style={styles.emptyTitle}>
-                  {referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                  {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
                 </Text>
                 <Text style={styles.emptyDescription}>
-                  {referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                  {bonFilter ? 'Aucun véhicule n’est associé à ce bon d’enlèvement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
                     ? loadError
                       ? 'Aucun véhicule présent ne peut être affiché.'
                       : 'Enregistrez une entrée pour commencer le suivi.'
                     : 'Les véhicules sortis apparaîtront ici.'}
                 </Text>
-                {filter === 'active' && canEdit && !referenceSearch && (
+                {!bonFilter && filter === 'active' && canEdit && !referenceSearch && (
                   <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
                     <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
                   </Pressable>
@@ -1539,6 +1608,13 @@ const styles = StyleSheet.create({
     padding: 4,
     flexDirection: 'row',
     marginBottom: 14,
+  },
+  bonFilterLabel: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 12,
+    marginBottom: 6,
   },
   filterButton: {
     flex: 1,
