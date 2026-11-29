@@ -104,11 +104,11 @@ export function EntryDocumentPanel({ vehicles, cloud, canIssue, onClose }: {
 
   return (
     <Panel title="Bons d’entrée" onClose={() => { if (!working.current) onClose(); }}>
-      {opened ? <>
+      {opened ? <View style={styles.docCard}>
         <Text style={styles.title}>Bon d’entrée n° {formatEntryDocumentNumber(opened.document.number)}</Text>
         <Text style={styles.detail}>{opened.document.kind === 'batch' ? 'Lot' : 'Individuel'} · {opened.document.rows.length} véhicule(s)</Text>
         <Text style={styles.detail}>{new Date(opened.document.issuedAt).toLocaleString('fr-FR')}</Text>
-        {opened.document.rows.map((row) => <Text key={row.visitId} style={styles.detail}>
+        {opened.document.rows.map((row) => <Text key={row.visitId} style={styles.rowText}>
           {row.plate} · Clé {row.keyNumber || '—'} · Allée {row.aisle || '—'}
         </Text>)}
         <Choice label={opened.copy ? 'Imprimer ou partager une copie' : 'Imprimer ou partager le bon'}
@@ -120,15 +120,17 @@ export function EntryDocumentPanel({ vehicles, cloud, canIssue, onClose }: {
           setOpened(undefined);
           setError('');
         }} />
-      </> : <>
-        <Choice label="Créer un bon" selected={tab === 'create'} disabled={busy} onPress={() => {
-          setTab('create');
-          setError('');
-        }} />
-        <Choice label="Retrouver un bon" selected={tab === 'archive'} disabled={busy} onPress={() => {
-          setTab('archive');
-          void run(() => loadArchive());
-        }} />
+      </View> : <>
+        <View style={styles.modes}>
+          <Choice label="Créer un bon" selected={tab === 'create'} disabled={busy} onPress={() => {
+            setTab('create');
+            setError('');
+          }} />
+          <Choice label="Retrouver un bon" selected={tab === 'archive'} disabled={busy} onPress={() => {
+            setTab('archive');
+            void run(() => loadArchive());
+          }} />
+        </View>
         {tab === 'create' ? <>
           <View style={styles.modes}>
             <Choice label="Individuel" selected={kind === 'individual'} disabled={busy} onPress={() => {
@@ -145,7 +147,8 @@ export function EntryDocumentPanel({ vehicles, cloud, canIssue, onClose }: {
             }} />
           </View>
           <ActivityTextInput accessibilityLabel="Rechercher une immatriculation" placeholder="Immatriculation"
-            autoCapitalize="characters" autoCorrect={false} value={search} editable={!busy} onChangeText={(value) => {
+            placeholderTextColor={COLORS.muted} autoCapitalize="characters" autoCorrect={false}
+            value={search} editable={!busy} onChangeText={(value) => {
               setSearch(value);
               setVisibleCount(entryDocumentPageSize);
             }} style={styles.input} />
@@ -173,7 +176,8 @@ export function EntryDocumentPanel({ vehicles, cloud, canIssue, onClose }: {
           <Choice label="Générer le bon d’entrée" selected disabled={busy || !canSave} onPress={issue} />
         </> : <>
           <ActivityTextInput accessibilityLabel="Numéro du bon d’entrée" placeholder="Ex. BE-000001"
-            autoCapitalize="characters" autoCorrect={false} value={number} editable={!busy} onChangeText={setNumber} style={styles.input} />
+            placeholderTextColor={COLORS.muted} autoCapitalize="characters" autoCorrect={false}
+            value={number} editable={!busy} onChangeText={setNumber} style={styles.input} />
           <Choice label="Rechercher le bon" disabled={busy || !/^(?:BE-?)?\d{1,12}$/i.test(number.trim()) || !Number(number.trim().replace(/^BE-?/i, ''))}
             onPress={() => void run(() => openCopy(Number(number.trim().replace(/^BE-?/i, ''))))} />
           {!busy && !error && archive.length === 0 && <Text style={styles.detail}>Aucun bon enregistré.</Text>}
@@ -191,8 +195,27 @@ export function EntryDocumentPanel({ vehicles, cloud, canIssue, onClose }: {
 
 const styles = StyleSheet.create({
   modes: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  title: { color: COLORS.ink, fontSize: 17, fontWeight: '800' },
-  detail: { color: COLORS.muted },
-  error: { color: COLORS.error },
-  input: { color: COLORS.ink, backgroundColor: COLORS.white, borderRadius: 10, padding: 12, borderWidth: 1, borderColor: COLORS.border },
+  docCard: {
+    backgroundColor: COLORS.white,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  title: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
+  detail: { color: COLORS.muted, fontSize: 13 },
+  rowText: { color: COLORS.ink, fontSize: 13, fontWeight: '700' },
+  error: { color: COLORS.error, fontWeight: '700' },
+  input: {
+    minHeight: 46,
+    color: COLORS.ink,
+    backgroundColor: COLORS.white,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    fontSize: 14,
+  },
 });

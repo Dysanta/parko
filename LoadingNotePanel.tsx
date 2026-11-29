@@ -536,7 +536,6 @@ function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress
     <Pressable accessibilityRole="checkbox" accessibilityLabel={accessibilityLabel ?? label}
       aria-checked={checked} aria-disabled={disabled} disabled={disabled} style={styles.confirm} onPress={onPress}
       onKeyDown={Platform.OS === 'web' ? (event) => {
-        // React Native Web only handles Enter for the checkbox role.
         if (disabled || !('key' in event) || event.key !== ' ') return;
         event.preventDefault();
         if (!('repeat' in event) || !event.repeat) onPress();
@@ -550,14 +549,31 @@ function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress
 }
 
 const styles = StyleSheet.create({
-  heading: { color: COLORS.ink, fontWeight: '800' },
-  detail: { color: COLORS.muted },
-  field: { gap: 4 },
-  input: { color: COLORS.ink, backgroundColor: COLORS.white, padding: 11, borderRadius: 9, borderWidth: 1, borderColor: COLORS.border },
-  row: { padding: 10, gap: 3, backgroundColor: COLORS.white, borderRadius: 9 },
-  confirm: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
-  checkbox: { alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 5, borderWidth: 2, borderColor: COLORS.ink },
-  checked: { backgroundColor: COLORS.orange },
+  heading: { color: COLORS.ink, fontWeight: '800', fontSize: 13 },
+  detail: { color: COLORS.muted, fontSize: 12, lineHeight: 17 },
+  field: { gap: 6 },
+  input: {
+    minHeight: 46,
+    color: COLORS.ink,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    fontSize: 14,
+  },
+  row: {
+    padding: 14,
+    gap: 8,
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  confirm: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
+  checkbox: { alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: COLORS.ink },
+  checked: { backgroundColor: COLORS.orange, borderColor: COLORS.orange },
   checkmark: { color: COLORS.ink, fontWeight: '800' },
-  error: { color: COLORS.error },
+  error: { color: COLORS.error, fontWeight: '700' },
 });

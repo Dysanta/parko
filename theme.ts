@@ -13,4 +13,13 @@ export const COLORS = {
   onDarkBorder: '#5B5149',
   error: '#923501',
   overlay: '#15151588',
+  surfaceNeutral: '#F2EFEA',
+  accentStrong: '#C25500',
+  textSecondary: '#5C5752',
+  success: '#14532D',
+  successBackground: '#E6F6EC',
+  warning: '#92400E',
+  warningBackground: '#FEF3C7',
+  danger: '#B91C1C',
+  dangerBackground: '#FEE2E2',
 };

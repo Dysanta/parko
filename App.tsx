@@ -20,6 +20,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -229,43 +230,56 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
       <StatusBar style="dark" />
       <KeyboardViewport style={styles.screen}>
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
-          <ParkBrand large />
-          {session !== null ? <ActivityIndicator color={COLORS.ink} /> : (
-            <>
-              <Text style={styles.modalTitle}>Connexion agent</Text>
-              <TextInput
-                accessibilityLabel="Adresse e-mail"
-                autoCapitalize="none"
-                autoComplete="email"
-                keyboardType="email-address"
-                onChangeText={setEmail}
-                placeholder="Adresse e-mail"
-                placeholderTextColor={COLORS.muted}
-                style={styles.plateResult}
-                value={email}
-              />
-              <TextInput
-                accessibilityLabel="Mot de passe"
-                autoComplete="current-password"
-                onChangeText={setPassword}
-                onSubmitEditing={() => void signIn()}
-                placeholder="Mot de passe"
-                placeholderTextColor={COLORS.muted}
-                secureTextEntry
-                style={styles.plateResult}
-                value={password}
-              />
-              {error && <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>}
-              <Pressable
-                accessibilityRole="button"
-                disabled={busy || !email.trim() || !password}
-                onPress={() => void signIn()}
-                style={[styles.submitButton, (busy || !email.trim() || !password) && styles.pressed]}
-              >
-                <Text style={styles.submitButtonText}>{busy ? 'Connexion…' : 'Se connecter'}</Text>
-              </Pressable>
-            </>
-          )}
+          <View style={styles.authCard}>
+            <ParkBrand large />
+            {session !== null ? <ActivityIndicator color={COLORS.ink} /> : (
+              <>
+                <Text style={styles.modalTitle}>Connexion agent</Text>
+                <Text style={styles.modalSubtitle}>Accès sécurisé à l’espace Parko</Text>
+                {Platform.OS === 'web' && (
+                  <Text style={styles.modalSubtitle}>
+                    Pour protéger ce navigateur, la session n’est pas mémorisée. Une reconnexion sera nécessaire après rechargement.
+                  </Text>
+                )}
+                <Text style={styles.inputLabel}>ADRESSE E-MAIL</Text>
+                <TextInput
+                  accessibilityLabel="Adresse e-mail"
+                  autoCapitalize="none"
+                  autoComplete="email"
+                  keyboardType="email-address"
+                  onChangeText={setEmail}
+                  placeholder="Adresse e-mail"
+                  placeholderTextColor={COLORS.muted}
+                  style={styles.plateResult}
+                  value={email}
+                />
+                <Text style={styles.inputLabel}>MOT DE PASSE</Text>
+                <TextInput
+                  accessibilityLabel="Mot de passe"
+                  autoComplete="current-password"
+                  onChangeText={setPassword}
+                  onSubmitEditing={() => void signIn()}
+                  placeholder="Mot de passe"
+                  placeholderTextColor={COLORS.muted}
+                  secureTextEntry
+                  style={styles.plateResult}
+                  value={password}
+                />
+                {error && <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy || !email.trim() || !password}
+                  onPress={() => void signIn()}
+                  style={({ pressed }) => [
+                    styles.submitButton,
+                    (pressed || busy || !email.trim() || !password) && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.submitButtonText}>{busy ? 'Connexion…' : 'Se connecter'}</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
         </ScrollView>
       </KeyboardViewport>
     </SafeAreaView>
@@ -310,14 +324,16 @@ function AuthenticatedParking({ cloud, user, onSignOut }: {
       <StatusBar style="dark" />
       <KeyboardViewport style={styles.screen}>
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
-          <ParkBrand large />
-          {status?.needsMfa ? <ParkingMfa auth={cloud.client.auth} onVerified={refresh} /> : error ? (
-            <>
-              <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>
-              <Choice label="Réessayer" onPress={refresh} />
-            </>
-          ) : <ActivityIndicator accessibilityLabel="Vérification des droits" color={COLORS.ink} />}
-          <Choice label="Se déconnecter" onPress={onSignOut} />
+          <View style={styles.authCard}>
+            <ParkBrand large />
+            {status?.needsMfa ? <ParkingMfa auth={cloud.client.auth} onVerified={refresh} /> : error ? (
+              <>
+                <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>
+                <Choice label="Réessayer" onPress={refresh} />
+              </>
+            ) : <ActivityIndicator accessibilityLabel="Vérification des droits" color={COLORS.ink} />}
+            <Choice label="Se déconnecter" onPress={onSignOut} />
+          </View>
         </ScrollView>
       </KeyboardViewport>
     </SafeAreaView>
@@ -327,6 +343,8 @@ function AuthenticatedParking({ cloud, user, onSignOut }: {
 function ParkingScreen({ cloud, profile, onSignOut }: {
   cloud?: CloudRegister; profile?: ParkingProfile; onSignOut?: () => void;
 }) {
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
   const canManage = !cloud || profile?.role === 'responsable';
   const [showProfile, setShowProfile] = useState(false);
   const [showDeletionAudit, setShowDeletionAudit] = useState(false);
@@ -522,6 +540,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown) === today).length;
   const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt && billingDate(vehicle.exitAt, vehicle.exitTimeKnown) === today).length;
   const incomplete = vehicles.filter(isVisitIncomplete).length;
+  const freeSpots = Math.max(0, capacity - activeVehicles.length);
+  const availableSpotsPct = capacity > 0 ? Math.round((freeSpots / capacity) * 100) : 0;
 
   function closeAddModal() {
     discardTemporaryPhoto(entryPhotos.plate?.uri ?? null);
@@ -877,7 +897,6 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       await saveCloudService(cloud, id, action.service, action.remove);
       setVehicles((current) => current.map((visit) => {
         if (visit.id !== id) return visit;
-        // A refresh can have picked up another agent's edit during this request.
         try {
           return update(visit);
         } catch {
@@ -928,6 +947,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     }));
   }
 
+  const visibleTabs = WORKSPACE_TABS.filter(({ id }) => canManage || id !== 'finance');
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
@@ -940,224 +961,244 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         </View>
 
         {registerMode !== 'release' && <Text style={styles.testMode}>Environnement de test local</Text>}
-        <View accessibilityRole="tablist" style={styles.workspaceTabs}>
-          {WORKSPACE_TABS.filter(({ id }) => canManage || id !== 'finance').map(({ id, label }) => (
-            <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === selectedTab }}
-              onPress={() => {
-                setNow(Date.now());
-                router.setParams({ tab: id });
-              }} style={[styles.workspaceTab, id === selectedTab && styles.workspaceTabSelected]}>
-              <Text style={styles.workspaceTabLabel}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
-          {selectedTab !== 'parking' ? (
-            <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now} storageOverrides={storageOverrides}
-              visitOverrides={visitBillingOverrides}
-              localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
-          ) : (
-            <>
-            <Text style={styles.dateLabel}>
-              {new Date(now).toLocaleDateString('fr-FR', {
-                weekday: 'long',
-                day: 'numeric',
-                month: 'long',
-              })}
-            </Text>
-            <View style={styles.vehicleActions}>
-              {canManage && <Pressable accessibilityRole="button" onPress={() => {
-                setNow(Date.now());
-                setShowStatement(true);
-              }} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Facturation</Text>
-              </Pressable>}
-              <Pressable accessibilityRole="button" disabled={!canEdit}
-                onPress={() => setDocumentPanel('loading')} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Bon de chargement</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button"
-                onPress={() => setShowEntryDocuments(true)} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Bons d’entrée</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button"
-                onPress={() => setDocumentPanel('release')} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Bon de sortie</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={!canEdit}
-                onPress={() => { setNow(Date.now()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Rapport des sorties</Text>
-              </Pressable>
-            </View>
 
-            <View style={styles.summaryCard}>
-              <View style={styles.summaryTopRow}>
-                <View style={styles.liveLabel}>
-                  <View style={styles.liveDot} />
-                  <Text style={styles.liveText}>EN DIRECT</Text>
-                </View>
-                <Text style={styles.summaryCaption}>Véhicules présents</Text>
-              </View>
-              <View style={styles.summaryBottomRow}>
-                <Text style={styles.vehicleCount}>{String(activeVehicles.length).padStart(2, '0')}</Text>
-                <View style={styles.summaryDivider} />
-                <View style={styles.summaryStats}>
-                  <Text style={styles.summaryStatNumber}>{todayEntries}</Text>
-                  <Text style={styles.summaryStatLabel}>entrées aujourd’hui</Text>
-                </View>
-              </View>
-              <View style={styles.summaryAccent} />
-            </View>
-            <Text style={styles.sectionSubtitle}>
-              {Math.max(0, capacity - activeVehicles.length)} places libres sur {capacity}
-              {' · '}{Math.round(activeVehicles.length / capacity * 100)} % d’occupation
-              {' · '}{todayExits} sortie(s) aujourd’hui
-              {' · '}{incomplete} fiche(s) à compléter
-            </Text>
-
-            <View style={styles.sectionHeading}>
-              <View>
-                <Text style={styles.sectionTitle}>Véhicules</Text>
-                <Text style={styles.sectionSubtitle}>Suivez les mouvements du parking</Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!canEdit}
-                onPress={() => setIsAddingVehicle(true)}
-                style={({ pressed }) => [styles.addButton, (pressed || !canEdit) && styles.pressed]}
-              >
-                <Text style={styles.addButtonPlus}>+</Text>
-                <Text style={styles.addButtonText}>Entrée</Text>
+        <View style={[styles.bodyRow, isWide && styles.bodyRowWide]}>
+          <View accessibilityRole="tablist" style={[styles.workspaceTabs, isWide && styles.sideTabs]}>
+            {visibleTabs.map(({ id, label }) => (
+              <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === selectedTab }}
+                onPress={() => {
+                  setNow(Date.now());
+                  router.setParams({ tab: id });
+                }} style={[styles.workspaceTab, isWide && styles.sideTab, id === selectedTab && styles.workspaceTabSelected]}>
+                <Text style={styles.workspaceTabLabel}>{label}</Text>
               </Pressable>
-            </View>
+            ))}
+          </View>
 
-            {loadError && (
-              <View>
-                <Text accessibilityRole="alert" style={styles.storageError}>
-                  {loadError} {cloud ? 'Vérifiez votre connexion ou votre accès.' : 'Le registre est en lecture seule pour préserver les données.'}
-                </Text>
-                <Pressable accessibilityRole="button" disabled={isLoading} onPress={retryLoad}>
-                  <Text style={styles.registerAction}>Réessayer le chargement</Text>
-                </Pressable>
-              </View>
-            )}
-            {hasRecoveryBackup && (
-              <Text accessibilityRole="alert" style={styles.storageError}>
-                Les données illisibles ont été mises de côté. Elles sont disponibles dans l’export du registre.
-              </Text>
-            )}
-
-            <TextInput
-              accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
-              placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
-            />
-            <Text style={styles.bonFilterLabel}>Filtrer par bon de chargement · numéro ou référence</Text>
-            <TextInput
-              accessibilityLabel="Numéro ou référence du bon de chargement"
-              value={bonFilterSearch}
-              onChangeText={(value) => {
-                setBonFilterSearch(value);
-                setBonFilterError('');
-              }}
-              onSubmitEditing={() => void applyBonFilter()}
-              placeholder="Ex. 000001 ou BOTP001"
-              autoCorrect={false}
-              style={styles.plateResult}
-            />
-            <Choice
-              label={isFilteringByBon ? 'Recherche du bon…' : 'Filtrer les véhicules par ce bon'}
-              disabled={isFilteringByBon || isLoading || !bonFilterSearch.trim()}
-              onPress={() => void applyBonFilter()}
-              selected={!!bonFilter}
-            />
-            {bonFilterError ? <Text accessibilityRole="alert" style={styles.storageError}>{bonFilterError}</Text> : null}
-            {bonFilter && (
+          <ScrollView
+            style={[styles.flexOne, isWide && styles.workspaceScroll]}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {selectedTab !== 'parking' ? (
+              <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now} storageOverrides={storageOverrides}
+                visitOverrides={visitBillingOverrides}
+                localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
+            ) : (
               <>
-                <Text style={styles.sectionSubtitle}>
-                  {bonFilter.label} · {visibleVehicles.length} véhicule(s) liés, présents ou sortis
-                </Text>
-                <Choice label="Effacer le filtre du bon" onPress={clearBonFilter} />
-              </>
-            )}
-            {!bonFilter && <View style={styles.filterBar}>
-              <FilterButton
-                label="En cours"
-                count={activeVehicles.length}
-                selected={filter === 'active'}
-                onPress={() => setFilter('active')}
-              />
-              <FilterButton
-                label="Historique"
-                count={historyVehicles.length}
-                selected={filter === 'history'}
-                onPress={() => setFilter('history')}
-              />
-            </View>}
-
-            {isLoading ? (
-              <View style={styles.loadingState}>
-                <ActivityIndicator color={COLORS.ink} />
-                <Text style={styles.loadingText}>Chargement des véhicules…</Text>
-              </View>
-            ) : visibleVehicles.length === 0 ? (
-              <View style={styles.emptyState}>
-                <View style={styles.emptyIcon}>
-                  <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
+                <View style={styles.topMetaRow}>
+                  <Text style={styles.dateLabel}>
+                    {new Date(now).toLocaleDateString('fr-FR', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                    })}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={!canEdit}
+                    onPress={() => setIsAddingVehicle(true)}
+                    style={({ pressed }) => [styles.primaryEntryBtn, (pressed || !canEdit) && styles.pressed]}
+                  >
+                    <Text style={styles.addButtonPlus}>+</Text>
+                    <Text style={styles.addButtonText}>Nouvelle entrée</Text>
+                  </Pressable>
                 </View>
-                <Text style={styles.emptyTitle}>
-                  {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+
+                <View style={styles.vehicleActions}>
+                  {canManage && <Pressable accessibilityRole="button" onPress={() => {
+                    setNow(Date.now());
+                    setShowStatement(true);
+                  }} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Facturation</Text>
+                  </Pressable>}
+                  <Pressable accessibilityRole="button" disabled={!canEdit}
+                    onPress={() => setDocumentPanel('loading')} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bon de chargement</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button"
+                    onPress={() => setShowEntryDocuments(true)} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bons d’entrée</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button"
+                    onPress={() => setDocumentPanel('release')} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bon de sortie</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" disabled={!canEdit}
+                    onPress={() => { setNow(Date.now()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Rapport des sorties</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.summaryCard}>
+                  <View style={styles.summaryTopRow}>
+                    <View style={styles.liveLabel}>
+                      <View style={styles.liveDot} />
+                      <Text style={styles.liveText}>EN DIRECT</Text>
+                    </View>
+                    <Text style={styles.summaryCaption}>
+                      Places disponibles · {freeSpots}/{capacity} ({availableSpotsPct} %)
+                    </Text>
+                  </View>
+                  <View style={styles.summaryBottomRow}>
+                    <Text style={styles.vehicleCount}>{String(activeVehicles.length).padStart(2, '0')}</Text>
+                    <View style={styles.summaryDivider} />
+                    <View style={styles.summaryStats}>
+                      <Text style={styles.summaryStatNumber}>{todayEntries}</Text>
+                      <Text style={styles.summaryStatLabel}>entrées aujourd’hui</Text>
+                    </View>
+                    <View style={styles.summaryDivider} />
+                    <View style={styles.summaryStats}>
+                      <Text style={styles.summaryStatNumber}>{todayExits}</Text>
+                      <Text style={styles.summaryStatLabel}>sorties aujourd’hui</Text>
+                    </View>
+                  </View>
+                  <View style={styles.summaryAccent} />
+                </View>
+                <Text style={styles.sectionSubtitle}>
+                  {incomplete} fiche(s) à compléter
                 </Text>
-                <Text style={styles.emptyDescription}>
-                  {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
-                    ? loadError
-                      ? 'Aucun véhicule présent ne peut être affiché.'
-                      : 'Enregistrez une entrée pour commencer le suivi.'
-                    : 'Les véhicules sortis apparaîtront ici.'}
+
+                <View style={styles.sectionHeading}>
+                  <View>
+                    <Text style={styles.sectionTitle}>Véhicules</Text>
+                    <Text style={styles.sectionSubtitle}>Suivez les mouvements du parking</Text>
+                  </View>
+                </View>
+
+                {loadError && (
+                  <View>
+                    <Text accessibilityRole="alert" style={styles.storageError}>
+                      {loadError} {cloud ? 'Vérifiez votre connexion ou votre accès.' : 'Le registre est en lecture seule pour préserver les données.'}
+                    </Text>
+                    <Pressable accessibilityRole="button" disabled={isLoading} onPress={retryLoad}>
+                      <Text style={styles.registerAction}>Réessayer le chargement</Text>
+                    </Pressable>
+                  </View>
+                )}
+                {hasRecoveryBackup && (
+                  <Text accessibilityRole="alert" style={styles.storageError}>
+                    Les données illisibles ont été mises de côté. Elles sont disponibles dans l’export du registre.
+                  </Text>
+                )}
+
+                <View style={[styles.searchRow, isWide && styles.searchRowWide]}>
+                  <View style={styles.flexOne}>
+                    <Text style={styles.bonFilterLabel}>Recherche plaque ou n° de clé</Text>
+                    <TextInput
+                      accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
+                      placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
+                    />
+                  </View>
+                  <View style={styles.flexOne}>
+                    <Text style={styles.bonFilterLabel}>Filtrer par bon de chargement · numéro ou référence</Text>
+                    <TextInput
+                      accessibilityLabel="Numéro ou référence du bon de chargement"
+                      value={bonFilterSearch}
+                      onChangeText={(value) => {
+                        setBonFilterSearch(value);
+                        setBonFilterError('');
+                      }}
+                      onSubmitEditing={() => void applyBonFilter()}
+                      placeholder="Ex. 000001 ou BOTP001"
+                      autoCorrect={false}
+                      style={styles.plateResult}
+                    />
+                  </View>
+                </View>
+                <Choice
+                  label={isFilteringByBon ? 'Recherche du bon…' : 'Filtrer les véhicules par ce bon'}
+                  disabled={isFilteringByBon || isLoading || !bonFilterSearch.trim()}
+                  onPress={() => void applyBonFilter()}
+                  selected={!!bonFilter}
+                />
+                {bonFilterError ? <Text accessibilityRole="alert" style={styles.storageError}>{bonFilterError}</Text> : null}
+                {bonFilter && (
+                  <>
+                    <Text style={styles.sectionSubtitle}>
+                      {bonFilter.label} · {visibleVehicles.length} véhicule(s) liés, présents ou sortis
+                    </Text>
+                    <Choice label="Effacer le filtre du bon" onPress={clearBonFilter} />
+                  </>
+                )}
+                {!bonFilter && <View style={styles.filterBar}>
+                  <FilterButton
+                    label="En cours"
+                    count={activeVehicles.length}
+                    selected={filter === 'active'}
+                    onPress={() => setFilter('active')}
+                  />
+                  <FilterButton
+                    label="Historique"
+                    count={historyVehicles.length}
+                    selected={filter === 'history'}
+                    onPress={() => setFilter('history')}
+                  />
+                </View>}
+
+                {isLoading ? (
+                  <View style={styles.loadingState}>
+                    <ActivityIndicator color={COLORS.ink} />
+                    <Text style={styles.loadingText}>Chargement des véhicules…</Text>
+                  </View>
+                ) : visibleVehicles.length === 0 ? (
+                  <View style={styles.emptyState}>
+                    <View style={styles.emptyIcon}>
+                      <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
+                    </View>
+                    <Text style={styles.emptyTitle}>
+                      {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                    </Text>
+                    <Text style={styles.emptyDescription}>
+                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                        ? loadError
+                          ? 'Aucun véhicule présent ne peut être affiché.'
+                          : 'Enregistrez une entrée pour commencer le suivi.'
+                        : 'Les véhicules sortis apparaîtront ici.'}
+                    </Text>
+                    {!bonFilter && filter === 'active' && canEdit && !referenceSearch && (
+                      <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
+                        <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                ) : (
+                  <View style={[styles.vehicleList, isWide && styles.vehicleGrid]}>
+                    {visibleVehicles.map((vehicle) => (
+                      <VehicleCard
+                        key={vehicle.id}
+                        vehicle={vehicle}
+                        now={now}
+                        wide={isWide}
+                        onEdit={canEdit ? () => setDetailVisitId(vehicle.id) : undefined}
+                        onBilling={() => {
+                          setNow(Date.now());
+                          setBillingVisitId(vehicle.id);
+                        }}
+                      />
+                    ))}
+                  </View>
+                )}
+
+                <Text style={styles.localNotice}>
+                  {cloud ? 'Registre partagé · actualisation toutes les 15 secondes' : 'Données enregistrées sur cet appareil'}
                 </Text>
-                {!bonFilter && filter === 'active' && canEdit && !referenceSearch && (
-                  <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
-                    <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
+                {!cloud && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isLoading || isExporting}
+                    onPress={() => void exportRegister()}
+                  >
+                    <Text style={styles.registerAction}>
+                      {isExporting ? 'Export en cours…' : 'Exporter les fiches du registre'}
+                    </Text>
                   </Pressable>
                 )}
-              </View>
-            ) : (
-              <View style={styles.vehicleList}>
-                {visibleVehicles.map((vehicle) => (
-                  <VehicleCard
-                    key={vehicle.id}
-                    vehicle={vehicle}
-                    now={now}
-                    onEdit={canEdit ? () => setDetailVisitId(vehicle.id) : undefined}
-                    onBilling={() => {
-                      setNow(Date.now());
-                      setBillingVisitId(vehicle.id);
-                    }}
-                  />
-                ))}
-              </View>
+              </>
             )}
-
-            <Text style={styles.localNotice}>
-              {cloud ? 'Registre partagé · actualisation toutes les 15 secondes' : 'Données enregistrées sur cet appareil'}
-            </Text>
-            {!cloud && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isLoading || isExporting}
-                onPress={() => void exportRegister()}
-              >
-                <Text style={styles.registerAction}>
-                  {isExporting ? 'Export en cours…' : 'Exporter les fiches du registre'}
-                </Text>
-              </Pressable>
-            )}
-            </>
-          )}
-        </ScrollView>
+          </ScrollView>
+        </View>
       </KeyboardViewport>
 
       {showProfile && profile && onSignOut && (
@@ -1375,11 +1416,13 @@ function FilterButton({
 function VehicleCard({
   vehicle,
   now,
+  wide = false,
   onEdit,
   onBilling,
 }: {
   vehicle: Vehicle;
   now: number;
+  wide?: boolean;
   onEdit?: () => void;
   onBilling: () => void;
 }) {
@@ -1388,7 +1431,7 @@ function VehicleCard({
   const duration = formatDuration(vehicle.entryAt, endAt);
 
   return (
-    <View style={styles.vehicleCard}>
+    <View style={[styles.vehicleCard, wide && styles.vehicleCardWide]}>
       <View style={styles.vehicleCardTop}>
         {vehicle.photoUri ? (
           <Image source={{ uri: vehicle.photoUri }} style={styles.platePhoto} />
@@ -1404,7 +1447,7 @@ function VehicleCard({
             accessibilityLabel="Photo du numéro de clé" style={styles.photoPreview} />}
           {vehicle.makeModel && <Text style={styles.vehicleEntry}>{vehicle.makeModel}</Text>}
           {vehicle.loadingNote && <Text style={styles.vehicleEntry}>Bon · {vehicle.loadingNote}</Text>}
-          {isVisitIncomplete(vehicle) && <Text style={styles.vehicleEntry}>Fiche à compléter</Text>}
+          {isVisitIncomplete(vehicle) && <Text style={styles.vehicleIncomplete}>Fiche à compléter</Text>}
           <Text style={styles.vehicleEntry}>Entrée · {formatDateTime(vehicle.entryAt, vehicle.entryTimeKnown)}</Text>
           {vehicle.exitAt && (
             <Text style={styles.vehicleEntry}>Sortie · {formatDateTime(vehicle.exitAt, vehicle.exitTimeKnown)}</Text>
@@ -1429,14 +1472,16 @@ function VehicleCard({
             {vehicle.entryTimeKnown === false || vehicle.exitTimeKnown === false ? 'Heure inconnue' : duration}
           </Text>
         </View>
-        {onEdit && (
-          <Pressable accessibilityRole="button" onPress={onEdit} style={styles.exitButton}>
-            <Text style={styles.exitButtonText}>{isActive ? 'Modifier la fiche' : 'Modifier les informations'}</Text>
+        <View style={styles.cardActions}>
+          {onEdit && (
+            <Pressable accessibilityRole="button" onPress={onEdit} style={styles.exitButton}>
+              <Text style={styles.exitButtonText}>{isActive ? 'Modifier la fiche' : 'Modifier les informations'}</Text>
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" onPress={onBilling} style={styles.exitButton}>
+            <Text style={styles.exitButtonText}>Prestations</Text>
           </Pressable>
-        )}
-        <Pressable accessibilityRole="button" onPress={onBilling} style={styles.exitButton}>
-          <Text style={styles.exitButtonText}>Prestations</Text>
-        </Pressable>
+        </View>
       </View>
     </View>
   );
@@ -1463,15 +1508,50 @@ function ParkBrand({ large = false }: { large?: boolean }) {
 }
 
 const styles = StyleSheet.create({
+  flexOne: { flex: 1 },
   testMode: { color: COLORS.muted, fontWeight: '700', paddingHorizontal: 18, marginBottom: 8 },
-  workspaceTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 18, paddingBottom: 6 },
-  workspaceTab: {
-    paddingVertical: 10, paddingHorizontal: 10, borderRadius: 9, backgroundColor: COLORS.white,
-    borderWidth: 1, borderColor: COLORS.border,
+  bodyRow: { flex: 1 },
+  bodyRowWide: { flexDirection: 'row', alignItems: 'stretch' },
+  workspaceScroll: { minHeight: 0 },
+  workspaceTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 18, paddingBottom: 8 },
+  sideTabs: {
+    width: 224,
+    flexDirection: 'column',
+    paddingLeft: 18,
+    paddingRight: 4,
+    paddingTop: 4,
   },
+  workspaceTab: {
+    minHeight: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    justifyContent: 'center',
+  },
+  sideTab: { width: '100%' },
   workspaceTabSelected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
-  workspaceTabLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
-  vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  workspaceTabLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  topMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  primaryEntryBtn: {
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    backgroundColor: COLORS.orange,
+    paddingHorizontal: 16,
+    minHeight: 44,
+    borderRadius: 12,
+  },
+  vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   actionButton: { flexBasis: '46%', flexGrow: 1, justifyContent: 'center', minHeight: 44 },
   detailsFields: { marginTop: 14 },
   safeArea: {
@@ -1495,16 +1575,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  largeBrand: { flexDirection: 'column', gap: 4 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  largeBrand: { flexDirection: 'column', gap: 6 },
   largeBrandText: { alignItems: 'center' },
   brandName: { color: COLORS.ink, fontSize: 22, fontWeight: '900' },
   largeBrandName: { fontSize: 30 },
   version: { color: COLORS.muted, fontSize: 11, fontWeight: '600' },
-  logoFrame: { width: 118, height: 62, overflow: 'hidden', backgroundColor: COLORS.white },
-  logoImage: { position: 'absolute', width: 200, height: 90, left: -41, top: -19 },
-  largeLogoFrame: { width: 212, height: 120 },
-  largeLogoImage: { width: 359, height: 161, left: -74, top: -27 },
+  logoFrame: { width: 136, height: 52, borderRadius: 10, overflow: 'hidden', backgroundColor: COLORS.white },
+  logoImage: { width: '100%', height: '100%' },
+  largeLogoFrame: { width: 220, height: 96, borderRadius: 12 },
+  largeLogoImage: { width: '100%', height: '100%' },
   scrollContent: {
     paddingHorizontal: 20,
     paddingBottom: 36,
@@ -1512,22 +1592,22 @@ const styles = StyleSheet.create({
   dateLabel: {
     color: COLORS.muted,
     fontSize: 13,
-    fontWeight: '600',
-    marginTop: 7,
-    marginBottom: 14,
+    fontWeight: '700',
     textTransform: 'capitalize',
   },
   summaryCard: {
     backgroundColor: COLORS.ink,
-    borderRadius: 24,
+    borderRadius: 16,
     borderTopWidth: 3,
     borderTopColor: COLORS.orange,
-    padding: 21,
+    padding: 20,
     overflow: 'hidden',
-    minHeight: 159,
+    minHeight: 152,
   },
   summaryTopRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
     justifyContent: 'space-between',
     alignItems: 'center',
   },
@@ -1537,38 +1617,40 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   liveDot: {
-    height: 7,
-    width: 7,
+    height: 8,
+    width: 8,
     borderRadius: 4,
     backgroundColor: COLORS.orange,
   },
   liveText: {
     color: COLORS.orange,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.1,
   },
   summaryCaption: {
     color: COLORS.onDarkMuted,
     fontSize: 12,
+    fontWeight: '600',
   },
   summaryBottomRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    marginTop: 13,
+    marginTop: 14,
   },
   vehicleCount: {
     color: COLORS.white,
-    fontSize: 48,
-    fontWeight: '700',
-    letterSpacing: -2,
-    lineHeight: 54,
+    fontSize: 44,
+    fontWeight: '800',
+    letterSpacing: -1.5,
+    lineHeight: 50,
   },
   summaryDivider: {
     width: 1,
-    height: 38,
+    height: 36,
     backgroundColor: COLORS.onDarkBorder,
-    marginHorizontal: 20,
+    marginHorizontal: 18,
   },
   summaryStats: {
     gap: 2,
@@ -1576,7 +1658,7 @@ const styles = StyleSheet.create({
   summaryStatNumber: {
     color: COLORS.white,
     fontSize: 19,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   summaryStatLabel: {
     color: COLORS.onDarkMuted,
@@ -1593,60 +1675,54 @@ const styles = StyleSheet.create({
     borderColor: COLORS.onDarkBorder,
   },
   sectionHeading: {
-    marginTop: 28,
-    marginBottom: 17,
+    marginTop: 22,
+    marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   sectionTitle: {
     color: COLORS.ink,
-    fontSize: 21,
+    fontSize: 20,
     fontWeight: '800',
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
   },
   sectionSubtitle: {
     color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 4,
-  },
-  addButton: {
-    flexDirection: 'row',
-    gap: 4,
-    alignItems: 'center',
-    backgroundColor: COLORS.orange,
-    paddingHorizontal: 13,
-    height: 42,
-    borderRadius: 14,
+    fontSize: 12,
+    marginTop: 6,
   },
   addButtonPlus: {
     color: COLORS.ink,
-    fontSize: 19,
-    fontWeight: '500',
-    marginTop: -1,
+    fontSize: 20,
+    fontWeight: '700',
+    lineHeight: 22,
   },
   addButtonText: {
     color: COLORS.ink,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
+  searchRow: { gap: 4 },
+  searchRowWide: { flexDirection: 'row', gap: 14 },
   filterBar: {
     backgroundColor: COLORS.neutral,
     borderRadius: 14,
     padding: 4,
     flexDirection: 'row',
+    marginTop: 10,
     marginBottom: 14,
   },
   bonFilterLabel: {
     color: COLORS.muted,
     fontSize: 11,
-    fontWeight: '700',
-    marginTop: 12,
+    fontWeight: '800',
+    marginTop: 10,
     marginBottom: 6,
   },
   filterButton: {
     flex: 1,
-    height: 38,
+    minHeight: 44,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1663,20 +1739,20 @@ const styles = StyleSheet.create({
   },
   filterButtonText: {
     color: COLORS.muted,
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   filterButtonTextSelected: {
     color: COLORS.ink,
   },
   filterCount: {
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     backgroundColor: COLORS.border,
     overflow: 'hidden',
     borderRadius: 8,
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
   },
   filterCountSelected: {
@@ -1684,32 +1760,40 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.orangeTint,
   },
   vehicleList: {
-    gap: 11,
+    gap: 12,
+  },
+  vehicleGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
   },
   vehicleCard: {
     backgroundColor: COLORS.white,
-    borderRadius: 18,
-    padding: 14,
+    borderRadius: 16,
+    padding: 16,
     borderWidth: 1,
     borderColor: COLORS.border,
+  },
+  vehicleCardWide: {
+    flexBasis: '48.8%',
+    flexGrow: 1,
   },
   vehicleCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   platePhoto: {
-    height: 52,
-    width: 67,
-    borderRadius: 9,
+    height: 54,
+    width: 70,
+    borderRadius: 10,
     backgroundColor: COLORS.border,
   },
   platePlaceholder: {
     height: 48,
-    minWidth: 70,
-    paddingHorizontal: 6,
-    borderRadius: 7,
+    minWidth: 74,
+    paddingHorizontal: 8,
+    borderRadius: 8,
     borderWidth: 2,
-    borderColor: COLORS.inputBorder,
+    borderColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.background,
@@ -1717,8 +1801,8 @@ const styles = StyleSheet.create({
   platePlaceholderText: {
     color: COLORS.ink,
     fontWeight: '900',
-    fontSize: 10,
-    letterSpacing: 0.3,
+    fontSize: 11,
+    letterSpacing: 0.4,
   },
   vehicleInfo: {
     flex: 1,
@@ -1727,17 +1811,22 @@ const styles = StyleSheet.create({
   },
   vehiclePlate: {
     color: COLORS.ink,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
     letterSpacing: 0.5,
   },
   vehicleEntry: {
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
+  },
+  vehicleIncomplete: {
+    color: COLORS.orangeDark,
+    fontSize: 11,
+    fontWeight: '800',
   },
   vehicleStatus: {
     borderRadius: 8,
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 5,
     alignSelf: 'flex-start',
   },
@@ -1748,7 +1837,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.neutral,
   },
   vehicleStatusText: {
-    fontSize: 8,
+    fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.4,
   },
@@ -1769,9 +1858,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  cardActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   durationLabel: {
     color: COLORS.muted,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.8,
   },
@@ -1779,17 +1869,20 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     fontSize: 12,
     fontWeight: '700',
-    marginTop: 4,
+    marginTop: 3,
   },
   exitButton: {
+    minHeight: 44,
     backgroundColor: COLORS.orangeTint,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   exitButtonText: {
     color: COLORS.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   loadingState: {
@@ -1804,21 +1897,22 @@ const styles = StyleSheet.create({
   },
   storageError: {
     color: COLORS.error,
-    marginVertical: 12,
+    fontWeight: '700',
+    marginVertical: 10,
   },
   emptyState: {
     backgroundColor: COLORS.white,
-    borderRadius: 18,
+    borderRadius: 16,
     alignItems: 'center',
     paddingHorizontal: 22,
-    paddingVertical: 25,
+    paddingVertical: 26,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   emptyIcon: {
     height: 44,
     width: 44,
-    borderRadius: 15,
+    borderRadius: 14,
     backgroundColor: COLORS.orangeTint,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1826,48 +1920,57 @@ const styles = StyleSheet.create({
   },
   emptyIconText: {
     color: COLORS.ink,
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '800',
   },
   emptyTitle: {
     color: COLORS.ink,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
     textAlign: 'center',
   },
   emptyDescription: {
     color: COLORS.muted,
-    fontSize: 11,
-    lineHeight: 17,
+    fontSize: 12,
+    lineHeight: 18,
     textAlign: 'center',
     marginTop: 6,
   },
   emptyAction: {
+    minHeight: 44,
     backgroundColor: COLORS.orange,
-    borderRadius: 11,
+    borderRadius: 12,
     paddingVertical: 10,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
     marginTop: 15,
   },
   emptyActionText: {
     color: COLORS.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   localNotice: {
     color: COLORS.muted,
     textAlign: 'center',
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 18,
   },
   signIn: {
-    gap: 14,
     width: '100%',
-    maxWidth: 440,
+    maxWidth: 460,
     alignSelf: 'center',
-    paddingHorizontal: 22,
-    paddingTop: 32,
-    paddingBottom: 28,
+    paddingHorizontal: 20,
+    paddingTop: 28,
+    paddingBottom: 32,
+  },
+  authCard: {
+    gap: 12,
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 22,
   },
   registerAction: {
     color: COLORS.orangeDark,
@@ -1890,8 +1993,8 @@ const styles = StyleSheet.create({
     minHeight: 0,
     maxHeight: '100%',
     backgroundColor: COLORS.background,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
   },
   modalContent: {
     paddingHorizontal: 22,
@@ -1899,18 +2002,18 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 28 : 22,
   },
   modalHandle: {
-    width: 38,
+    width: 40,
     height: 4,
     borderRadius: 2,
     backgroundColor: COLORS.border,
     alignSelf: 'center',
-    marginBottom: 18,
+    marginBottom: 16,
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 23,
+    marginBottom: 20,
   },
   modalTitle: {
     color: COLORS.ink,
@@ -1919,12 +2022,12 @@ const styles = StyleSheet.create({
   },
   modalSubtitle: {
     color: COLORS.muted,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 4,
   },
   closeButton: {
-    height: 34,
-    width: 34,
+    height: 44,
+    width: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 12,
@@ -1932,38 +2035,38 @@ const styles = StyleSheet.create({
   },
   closeButtonText: {
     color: COLORS.ink,
-    fontSize: 23,
-    lineHeight: 25,
+    fontSize: 24,
+    lineHeight: 26,
   },
   inputLabel: {
     color: COLORS.muted,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 1,
-    marginBottom: 8,
+    letterSpacing: 0.9,
+    marginBottom: 6,
   },
   plateResult: {
-    height: 53,
+    minHeight: 48,
     backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 13,
-    paddingHorizontal: 15,
+    borderRadius: 12,
+    paddingHorizontal: 14,
     color: COLORS.ink,
     fontSize: 16,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
-  entryPhotoActions: { gap: 6, marginTop: 6 },
-  photoPreview: { height: 54, width: 82, borderRadius: 9, backgroundColor: COLORS.border },
-  entryPhotoReview: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  entryPhotoActions: { gap: 8, marginTop: 8 },
+  photoPreview: { height: 54, width: 82, borderRadius: 10, backgroundColor: COLORS.border },
+  entryPhotoReview: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   entryPhotoMessage: { flex: 1, color: COLORS.muted, fontSize: 13 },
   timeInfo: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 17,
-    marginBottom: 17,
+    marginTop: 16,
+    marginBottom: 14,
   },
   timeInfoIcon: {
     color: COLORS.ink,
@@ -1971,41 +2074,44 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   timeInfoText: {
+    flex: 1,
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
   },
   entryDateFields: {
     flexDirection: 'row',
     gap: 10,
     marginTop: 12,
-    marginBottom: 17,
+    marginBottom: 16,
   },
   entryDateField: {
     flex: 1,
     minWidth: 0,
   },
   entryDateInput: {
-    height: 48,
+    minHeight: 48,
     backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 13,
-    paddingHorizontal: 10,
+    borderRadius: 12,
+    paddingHorizontal: 12,
     color: COLORS.ink,
     fontSize: 14,
     fontWeight: '700',
     letterSpacing: 0,
   },
   submitButton: {
-    minHeight: 52,
+    minHeight: 48,
+    marginTop: 12,
     backgroundColor: COLORS.orange,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 16,
   },
   submitButtonText: {
     color: COLORS.ink,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
   },
   pressed: {

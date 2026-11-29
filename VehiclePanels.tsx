@@ -1,11 +1,11 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportExitReport } from './billingDocument';
 import type { Vehicle } from './cloudRegister';
-import { AISLES, detailsForm, normalizeReference, VEHICLE_MAKES, type DetailsForm } from './vehicleDetails';
+import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
 
@@ -35,7 +35,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
       <TextInput
         ref={keyInput} accessibilityLabel="N° de clé" value={value.keyNumber} editable={!disabled} autoCapitalize="characters"
         autoCorrect={false} maxLength={32} onChangeText={(keyNumber) => onChange({ ...value, keyNumber })}
-        placeholder="Ex. 007" style={styles.input}
+        placeholder="Ex. 007" placeholderTextColor={COLORS.muted} style={styles.input}
       />
       {keyActions}
       <Text style={styles.label}>Allée / zone</Text>
@@ -45,9 +45,9 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
             key={aisle} accessibilityRole="button" accessibilityLabel={`Allée ${aisle}`}
             accessibilityState={{ selected: value.aisle === aisle, disabled }}
             disabled={disabled} onPress={() => onChange({ ...value, aisle })}
-            style={[styles.aisle, value.aisle === aisle && styles.selected]}
+            style={[styles.aisle, value.aisle === aisle && styles.selected, disabled && styles.disabled]}
           >
-            <Text style={styles.label}>{aisle}</Text>
+            <Text style={styles.aisleText}>{aisle}</Text>
           </Pressable>
         ))}
       </View>
@@ -76,6 +76,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
             editable={!disabled}
             onChangeText={setMakeQuery}
             placeholder="Rechercher une marque"
+            placeholderTextColor={COLORS.muted}
             style={styles.catalogSearch}
             value={makeQuery}
           />
@@ -87,7 +88,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
                 accessibilityState={{ selected: value.makeModel === make, disabled }}
                 disabled={disabled}
                 onPress={() => selectMake(make)}
-                style={styles.catalogOption}
+                style={[styles.catalogOption, value.makeModel === make && styles.selected]}
               >
                 <Text style={styles.catalogOptionText}>{make}</Text>
               </Pressable>
@@ -130,7 +131,7 @@ function LoadingNoteInput({ value, editable, onChange }: {
       <TextInput
         accessibilityLabel="N° de bon de chargement" value={value} editable={editable}
         onChangeText={onChange} autoCorrect={false} autoCapitalize="characters" maxLength={64}
-        placeholder="Ex. BOTP001" style={styles.input}
+        placeholder="Ex. BOTP001" placeholderTextColor={COLORS.muted} style={styles.input}
       />
     </>
   );
@@ -175,10 +176,11 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
         <Text style={styles.label}>Plaque d’immatriculation</Text>
         <TextInput accessibilityLabel="Plaque d’immatriculation" value={value.plate ?? visit.plate} editable={!busy}
           autoCapitalize="characters" autoCorrect={false} maxLength={32}
-          onChangeText={(plate) => setValue({ ...value, plate })} style={styles.input} />
+          onChangeText={(plate) => setValue({ ...value, plate })} style={[styles.input, styles.plateInput]} />
         <Text style={styles.label}>Date et heure d’entrée (AAAA-MM-JJ HH:MM)</Text>
         <TextInput accessibilityLabel="Date et heure d’entrée" value={entryDateInput}
-          editable={!busy} onChangeText={(entryAt) => setValue({ ...value, entryAt })} placeholder="2026-11-27 14:30" style={styles.input} />
+          editable={!busy} onChangeText={(entryAt) => setValue({ ...value, entryAt })} placeholder="2026-11-27 14:30"
+          placeholderTextColor={COLORS.muted} style={styles.input} />
       </>}
       <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
@@ -186,8 +188,8 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
         await onSave(value);
         onClose();
       }, 'Enregistrement impossible.')} />
-      {photoRemoved && <Text accessibilityLiveRegion="polite">Photo supprimée.</Text>}
-      {onRemove && (removal ? <>
+      {photoRemoved && <Text accessibilityLiveRegion="polite" style={styles.statusNote}>Photo supprimée.</Text>}
+      {onRemove && (removal ? <View style={styles.dangerBox}>
         <Text style={styles.label}>{removal === 'entry'
           ? `Supprimer définitivement l’entrée de ${visit.plate} ? Elle sera retirée du registre et des rapports.`
           : `Supprimer définitivement la photo ${removal === 'key' ? 'du numéro de clé' : 'de la plaque'} de ${visit.plate} ?`}</Text>
@@ -203,7 +205,7 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
           setRemoval(null);
           setError('');
         }} />
-      </> : <>
+      </View> : <>
         {(visit.photoUri || visit.expectsPhoto) && (
           <Choice label="Supprimer la photo de la plaque" destructive disabled={busy} onPress={() => {
             setError('');
@@ -260,13 +262,13 @@ export function ExitReportPanel({ vehicles, asOf, onClose }: {
         value={date} onChangeText={setDate} style={styles.input}
       />
       {!validBillingDate(date) && <Text style={styles.error}>Saisis une date au format AAAA-MM-JJ.</Text>}
-      <Text>{rows.length} véhicule(s) sorti(s)</Text>
+      <Text style={styles.summaryCount}>{rows.length} véhicule(s) sorti(s)</Text>
       {rows.map((visit, index) => (
-        <View key={visit.id} style={styles.fields}>
+        <View key={visit.id} style={styles.exitCard}>
           {(index === 0 || (rows[index - 1].loadingNote ?? '') !== (visit.loadingNote ?? '')) && (
-            <Text style={styles.label}>{visit.loadingNote || 'Sans bon de chargement'}</Text>
+            <Text style={styles.groupTitle}>{visit.loadingNote || 'Sans bon de chargement'}</Text>
           )}
-          <Text>{vehicleLine(visit)}</Text>
+          <Text style={styles.vehicleRowText}>{vehicleLine(visit)}</Text>
         </View>
       ))}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
@@ -276,24 +278,99 @@ export function ExitReportPanel({ vehicles, asOf, onClose }: {
 }
 
 const styles = StyleSheet.create({
-  fields: { gap: 6 },
-  label: { color: COLORS.ink, fontWeight: '700' },
-  input: { backgroundColor: COLORS.white, color: COLORS.ink, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 11 },
-  catalogSelect: { minHeight: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: COLORS.white, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10 },
-  catalogSelectedText: { color: COLORS.ink },
-  catalogPlaceholder: { color: COLORS.muted },
-  catalogChevron: { color: COLORS.orangeDark, fontSize: 18, fontWeight: '700' },
-  catalogMenu: { gap: 6, padding: 8, backgroundColor: COLORS.neutral, borderColor: COLORS.border, borderWidth: 1, borderRadius: 10 },
-  catalogSearch: { backgroundColor: COLORS.white, color: COLORS.ink, borderColor: COLORS.border, borderWidth: 1, borderRadius: 8, padding: 10 },
-  catalogResults: { maxHeight: 190 },
-  catalogOption: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 9, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.border },
-  catalogOptionText: { color: COLORS.ink },
-  catalogHint: { color: COLORS.muted, fontSize: 12 },
-  catalogCredit: { color: COLORS.muted, fontSize: 11 },
-  catalogAction: { minHeight: 36, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 3 },
-  catalogActionText: { color: COLORS.orangeDark, fontWeight: '700', fontSize: 13 },
-  aisles: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
-  aisle: { alignItems: 'center', justifyContent: 'center', width: 38, minHeight: 38, backgroundColor: COLORS.white, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border },
+  fields: { gap: 8 },
+  label: { color: COLORS.ink, fontSize: 12, fontWeight: '800', marginTop: 4 },
+  input: {
+    minHeight: 46,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    fontSize: 14,
+  },
+  plateInput: { fontSize: 16, fontWeight: '800', letterSpacing: 0.8 },
+  catalogSelect: {
+    minHeight: 46,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.white,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+  },
+  catalogSelectedText: { color: COLORS.ink, fontSize: 14, fontWeight: '700' },
+  catalogPlaceholder: { color: COLORS.muted, fontSize: 14 },
+  catalogChevron: { color: COLORS.orangeDark, fontSize: 18, fontWeight: '800' },
+  catalogMenu: {
+    gap: 8,
+    padding: 10,
+    backgroundColor: COLORS.neutral,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 14,
+  },
+  catalogSearch: {
+    minHeight: 44,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  catalogResults: { maxHeight: 200 },
+  catalogOption: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.border,
+  },
+  catalogOptionText: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
+  catalogHint: { color: COLORS.muted, fontSize: 12, paddingVertical: 6 },
+  catalogAction: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
+  catalogActionText: { color: COLORS.orangeDark, fontWeight: '800', fontSize: 13 },
+  aisles: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  aisle: {
+    flex: 1,
+    minWidth: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 46,
+    backgroundColor: COLORS.white,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  aisleText: { color: COLORS.ink, fontSize: 15, fontWeight: '900' },
   selected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
-  error: { color: COLORS.error },
+  disabled: { opacity: 0.55 },
+  statusNote: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+  dangerBox: {
+    gap: 8,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  summaryCount: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  exitCard: {
+    backgroundColor: COLORS.white,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 4,
+  },
+  groupTitle: { color: COLORS.orangeDark, fontSize: 12, fontWeight: '800' },
+  vehicleRowText: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
+  error: { color: COLORS.error, fontWeight: '700' },
 });

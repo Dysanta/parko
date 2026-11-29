@@ -46,6 +46,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
     "test:local": "node scripts/start-local.mjs local --web",
+    "export:web:preview": "node scripts/export-preview.mjs",
+    "deploy:web:preview": "node scripts/deploy-preview.mjs",
     "test:permissions": "node scripts/check-local-security.mjs",
     "backup:local": "node scripts/backup-local.mjs"
   },

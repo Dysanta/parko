@@ -76,12 +76,6 @@ const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 const parkingId = process.env.EXPO_PUBLIC_PARKING_ID;
 const requiresSharedRegister = process.env.EXPO_PUBLIC_REQUIRE_SHARED_REGISTER === 'true';
 
-const authStorage = Platform.OS === 'web' ? {
-  getItem: (key: string) => typeof window === 'undefined' ? Promise.resolve(null) : AsyncStorage.getItem(key),
-  setItem: (key: string, value: string) => typeof window === 'undefined' ? Promise.resolve() : AsyncStorage.setItem(key, value),
-  removeItem: (key: string) => typeof window === 'undefined' ? Promise.resolve() : AsyncStorage.removeItem(key),
-} : AsyncStorage;
-
 export const cloudConfig: CloudRegister | 'invalid' | null = (() => {
   if (registerMode === 'offline') return null;
   if (!projectUrl && !publishableKey && !parkingId && registerMode === 'release') return requiresSharedRegister ? 'invalid' : null;
@@ -92,9 +86,20 @@ export const cloudConfig: CloudRegister | 'invalid' | null = (() => {
     return 'invalid';
   }
   try {
+    // Browser sessions stay in memory instead of localStorage. Remove the old
+    // persisted Supabase token once so switching to this policy also clears
+    // credentials left by an earlier build.
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const projectRef = new URL(projectUrl).hostname.split('.')[0];
+      const previousStorageKey = registerMode === 'local'
+        ? 'parko-test-supabase-auth'
+        : `sb-${projectRef}-auth-token`;
+      try { window.localStorage.removeItem(previousStorageKey); } catch { /* Storage may be unavailable. */ }
+    }
     const client = createClient(projectUrl, publishableKey, {
       auth: {
-        storage: authStorage, detectSessionInUrl: false, persistSession: true,
+        ...(Platform.OS !== 'web' && { storage: AsyncStorage }),
+        detectSessionInUrl: false, persistSession: Platform.OS !== 'web',
         ...(registerMode === 'local' && { storageKey: 'parko-test-supabase-auth' }),
       },
     });

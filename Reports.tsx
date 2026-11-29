@@ -74,8 +74,10 @@ function VehicleReport({ vehicles, asOf }: ReportData) {
 
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>Rapport des véhicules</Text>
-      <Text style={styles.description}>Une ligne par séjour. Laisse les dates vides pour inclure tout le registre.</Text>
+      <View style={styles.headerCard}>
+        <Text accessibilityRole="header" style={styles.title}>Rapport des véhicules</Text>
+        <Text style={styles.description}>Une ligne par séjour. Laisse les dates vides pour inclure tout le registre.</Text>
+      </View>
       <View style={styles.actions}>
         <View style={styles.field}>
           <Text style={styles.label}>Du</Text>
@@ -142,8 +144,10 @@ function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: Rep
 
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>Suivi financier</Text>
-      <Text style={styles.description}>{STORAGE_DAY_LABEL} Les montants sont hors taxes.</Text>
+      <View style={styles.headerCard}>
+        <Text accessibilityRole="header" style={styles.title}>Suivi financier</Text>
+        <Text style={styles.description}>{STORAGE_DAY_LABEL} Les montants sont hors taxes.</Text>
+      </View>
       <Text style={styles.label}>Mois</Text>
       <TextInput accessibilityLabel="Mois du suivi financier" value={month} onChangeText={(value) => {
         setMonth(value);
@@ -256,22 +260,69 @@ export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverri
 
 const styles = StyleSheet.create({
   section: { gap: 12 },
-  title: { color: COLORS.ink, fontSize: 23, fontWeight: '800' },
+  headerCard: {
+    backgroundColor: COLORS.white,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    gap: 4,
+  },
+  title: { color: COLORS.ink, fontSize: 22, fontWeight: '800' },
   label: { color: COLORS.ink, fontWeight: '800' },
   highlight: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  description: { color: COLORS.muted },
-  error: { color: COLORS.error },
+  description: { color: COLORS.muted, fontSize: 13 },
+  error: { color: COLORS.error, fontWeight: '700' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 },
-  field: { flex: 1, minWidth: 110, gap: 4 },
-  input: { borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 11, backgroundColor: COLORS.white, color: COLORS.ink },
-  button: { borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 10, backgroundColor: COLORS.white },
-  buttonText: { color: COLORS.ink, fontWeight: '700' },
+  field: { flex: 1, minWidth: 120, gap: 4 },
+  input: {
+    minHeight: 46,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    fontSize: 14,
+  },
+  button: {
+    minHeight: 44,
+    justifyContent: 'center',
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: COLORS.white,
+  },
+  buttonText: { color: COLORS.ink, fontWeight: '700', fontSize: 13 },
   selected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
   disabled: { opacity: 0.5 },
-  summary: { padding: 14, gap: 5, backgroundColor: COLORS.orangeTint, borderRadius: 12 },
-  card: { padding: 12, gap: 5, backgroundColor: COLORS.white, borderRadius: 12 },
-  table: { backgroundColor: COLORS.white, borderRadius: 12 },
+  summary: {
+    padding: 16,
+    gap: 6,
+    backgroundColor: COLORS.orangeTint,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.orange,
+  },
+  card: {
+    padding: 14,
+    gap: 6,
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  table: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+  },
   tableHeader: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.orangeTint },
   tableRow: { flexDirection: 'row', borderTopColor: COLORS.border, borderTopWidth: 1 },
-  tableCell: { width: 102, padding: 9, color: COLORS.ink },
+  tableCell: { width: 108, padding: 10, color: COLORS.ink, fontSize: 12 },
 });
