@@ -204,7 +204,7 @@ export async function readReleaseDocument(reference: string | number, cloud?: Cl
 export async function confirmCloudRelease(number: number, cloud: CloudRegister): Promise<string> {
   const { data, error } = await cloud.client.rpc('confirm_parking_exit_document', {
     target_parking: cloud.parkingId, release_number: number,
-    device_at: new Date().toISOString(),
+    device_at: null,
   });
   if (error?.code === 'PGRST202') {
     throw new Error('Applique la migration Supabase 010 pour valider les enlèvements.');

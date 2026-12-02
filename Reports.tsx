@@ -8,7 +8,7 @@ import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS,
 import { COLORS } from './theme';
 
 type ReportKind = 'vehicles' | 'finance';
-type ReportData = { vehicles: Vehicle[]; asOf: number };
+type ReportData = { vehicles: Vehicle[]; asOf: number; billingTimeZone?: string | null };
 const financeColumns = [
   'Date', 'Entrées', 'Sorties', 'Véhicules facturés (présents fin de jour)', 'CA entrées HT', 'CA sorties HT',
   'CA stockage HT', 'CA prestations HT', 'CA total jour HT', 'CA cumulé du mois HT', 'Présents fin de jour',
@@ -55,21 +55,21 @@ function ExportButtons({ title, subtitle, filename, columns, getRows, disabled =
   );
 }
 
-function VehicleReport({ vehicles, asOf }: ReportData) {
+function VehicleReport({ vehicles, asOf, billingTimeZone }: ReportData) {
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ReportStatus>('all');
   const [limit, setLimit] = useState(25);
-  const today = billingDate(asOf);
+  const today = billingDate(asOf, true, billingTimeZone);
   const validPeriod = (!start || validBillingDate(start) && start <= today) && (!end || validBillingDate(end) && end <= today)
     && (!start || !end || start <= end);
   const matches = validPeriod ? filterVehicleReport(vehicles, start, end, status, search) : [];
   const inPeriod = (day: string) => (!start || day >= start) && (!end || day <= end);
-  const entries = matches.filter((visit) => inPeriod(billingDate(visit.entryAt, visit.entryTimeKnown))).length;
-  const exits = matches.filter((visit) => visit.exitAt && inPeriod(billingDate(visit.exitAt, visit.exitTimeKnown))).length;
+  const entries = matches.filter((visit) => inPeriod(billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone))).length;
+  const exits = matches.filter((visit) => visit.exitAt && inPeriod(billingDate(visit.exitAt, visit.exitTimeKnown, visit.billingTimeZone))).length;
   const statusLabels: [ReportStatus, string][] = [['all', 'Tous'], ['active', 'Présents'], ['history', 'Sortis']];
-  const context = `Généré le ${reportDateTime(new Date(asOf).toISOString())} · ${matches.length} séjour(s) · ${entries} entrée(s), ${exits} sortie(s)`;
+  const context = `Généré le ${reportDateTime(new Date(asOf).toISOString(), true, billingTimeZone)} · ${matches.length} séjour(s) · ${entries} entrée(s), ${exits} sortie(s)`;
   const period = start || end ? `Période de présence ${start || '—'} au ${end || '—'}` : 'Toutes les dates';
 
   return (
@@ -125,20 +125,21 @@ function VehicleReport({ vehicles, asOf }: ReportData) {
   );
 }
 
-function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: ReportData & {
+function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visitOverrides }: ReportData & {
   storageOverrides: DailyStorageOverride[]; visitOverrides: VisitBillingOverride[];
 }) {
   const { width } = useWindowDimensions();
-  const today = billingDate(asOf);
+  const today = billingDate(asOf, true, billingTimeZone);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [negotiatedRates, setNegotiatedRates] = useState<Record<string, string>>({});
   const requestedRate = negotiatedRates[month] ?? '';
   const setRequestedRate = (value: string) => setNegotiatedRates((current) => ({ ...current, [month]: value }));
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
-  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides) : null;
+  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides, billingTimeZone) : null;
   const lifetime = calculateLifetimeFinance(
     vehicles, asOf, storageOverrides, visitOverrides,
     Object.fromEntries(Object.entries(negotiatedRates).map(([key, value]) => [key, parseRate(value)])),
+    billingTimeZone,
   );
   const money = (value: number | null) => value === null ? 'Tarif à définir' : formatEuros(value);
   const csvMoney = (value: number | null) => value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
@@ -246,12 +247,13 @@ function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: Rep
   );
 }
 
-export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverrides = [], visitOverrides = [] }: {
+export function Reports({ kind, cloud, vehicles, asOf, billingTimeZone, localError, storageOverrides = [], visitOverrides = [] }: {
   kind: ReportKind; cloud?: CloudRegister; vehicles: Vehicle[]; asOf: number; localError: string | null;
+  billingTimeZone?: string | null;
   storageOverrides?: DailyStorageOverride[];
   visitOverrides?: VisitBillingOverride[];
 }) {
-  const [remote, setRemote] = useState<(ReportsSnapshot & { deviceAsOf: number }) | null>(null);
+  const [remote, setRemote] = useState<ReportsSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -259,7 +261,7 @@ export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverri
     if (!cloud) return;
     const controller = new AbortController();
     void readCloudReports(cloud, controller.signal).then((snapshot) => {
-      if (!controller.signal.aborted) setRemote({ ...snapshot, deviceAsOf: Date.now() });
+      if (!controller.signal.aborted) setRemote(snapshot);
     }).catch((problem: unknown) => {
       if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : 'Chargement impossible.');
     }).finally(() => {
@@ -268,7 +270,8 @@ export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverri
     return () => controller.abort();
   }, [cloud, attempt]);
 
-  const data = cloud ? remote && { vehicles: remote.vehicles, asOf: remote.deviceAsOf } : { vehicles, asOf };
+  const data = cloud ? remote && { vehicles: remote.vehicles, asOf: Date.parse(remote.asOf), billingTimeZone }
+    : { vehicles, asOf, billingTimeZone };
   const problem = cloud ? error : localError;
   return (
     <View style={styles.section}>

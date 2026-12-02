@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
@@ -6,6 +5,7 @@ import type { DailyStorageOverride, ServiceKind, VisitBilling, VisitBillingOverr
 import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
 import type { EntryPhotoKind } from './entryOcr';
+import { secureAuthStorage } from './secureAuthStorage';
 
 export type Vehicle = VehicleDetails & {
   id: string;
@@ -17,6 +17,7 @@ export type Vehicle = VehicleDetails & {
   billing?: VisitBilling;
   entryTimeKnown?: boolean;
   exitTimeKnown?: boolean;
+  billingTimeZone?: string | null;
   entryAgentId?: string | null;
   exitAgentId?: string | null;
   hasPhoto?: boolean;
@@ -37,6 +38,7 @@ type VisitRow = {
   loading_note: string | null;
   entered_time_known: boolean;
   exited_time_known: boolean;
+  billing_time_zone: string | null;
 };
 
 type BillingRow = {
@@ -53,15 +55,18 @@ export type CloudRegister = {
 
 export type PhotoCache = Map<string, { uri: string | null; expiresAt: number }>;
 export type ReportsSnapshot = { asOf: string; vehicles: Vehicle[] };
-export type ParkingAccess = { role: 'agent' | 'responsable'; mfaRequired: boolean };
+export type ParkingAccess = {
+  role: 'agent' | 'responsable'; mfaRequired: boolean; billingTimeZone: string; serverNow: string;
+};
 
 export async function readCloudAccess({ client, parkingId }: CloudRegister, signal: AbortSignal): Promise<ParkingAccess> {
   const { data, error } = await client.rpc('read_parking_access', { target_parking: parkingId }).abortSignal(signal);
   if (error?.code === 'PGRST202') throw new Error('La migration Supabase 011 doit être appliquée dans cet environnement.');
   if (error) throw new Error(error.message);
   if (!data) throw new Error('Ce compte n’a pas accès à ce parking.');
-  if (!['agent', 'responsable'].includes(data.role) || typeof data.mfaRequired !== 'boolean') {
-    throw new Error('Les droits attribués à ce compte ne sont pas valides.');
+  if (!['agent', 'responsable'].includes(data.role) || typeof data.mfaRequired !== 'boolean'
+    || typeof data.billingTimeZone !== 'string' || !Number.isFinite(Date.parse(data.serverNow))) {
+    throw new Error('Applique la migration Supabase 022 pour utiliser l’heure serveur et le fuseau du parking.');
   }
   return data;
 }
@@ -98,7 +103,7 @@ export const cloudConfig: CloudRegister | 'invalid' | null = (() => {
     }
     const client = createClient(projectUrl, publishableKey, {
       auth: {
-        ...(Platform.OS !== 'web' && { storage: AsyncStorage }),
+        ...(Platform.OS !== 'web' && { storage: secureAuthStorage }),
         detectSessionInUrl: false, persistSession: Platform.OS !== 'web',
         ...(registerMode === 'local' && { storageKey: 'parko-test-supabase-auth' }),
       },
@@ -114,9 +119,10 @@ export async function readCloudRegister(
   photoCache: PhotoCache,
   signal: AbortSignal,
 ) {
+  const context = await readCloudAccess({ client, parkingId }, signal);
   const access = await client.from('parkings').select('id,dedicated_capacity').eq('id', parkingId)
     .abortSignal(signal).maybeSingle();
-  if (access.error?.code === '42703') throw new Error('Applique la migration Supabase 004 des mouvements.');
+  if (access.error?.code === '42703') throw new Error('Applique les migrations Supabase du parking.');
   if (access.error) throw new Error(access.error.message);
   if (!access.data) throw new Error('Ce compte n’a pas accès à ce parking.');
 
@@ -124,14 +130,14 @@ export async function readCloudRegister(
   const pageSize = 250;
   for (let offset = 0; ; offset += pageSize) {
     const page = await client.from('parking_visits')
-      .select('id,plate,entered_at,exited_at,expects_photo,expects_key_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known')
+      .select('id,plate,entered_at,exited_at,expects_photo,expects_key_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known,billing_time_zone')
       .eq('parking_id', parkingId)
       .order('entered_at', { ascending: false })
       .order('id', { ascending: false })
       .range(offset, offset + pageSize - 1)
       .abortSignal(signal);
-    if (page.error?.code === '42703' && page.error.message.includes('expects_key_photo')) {
-      throw new Error('Applique la migration Supabase 014 pour accéder aux photos des clés.');
+    if (page.error?.code === '42703') {
+      throw new Error('Applique la migration Supabase 022 pour utiliser les dates serveur du parking.');
     }
     if (page.error) throw new Error(page.error.message);
     visits.push(...page.data);
@@ -169,12 +175,18 @@ export async function readCloudRegister(
     loadingNote: visit.loading_note,
     entryTimeKnown: visit.entered_time_known,
     exitTimeKnown: visit.exited_time_known,
+    billingTimeZone: visit.billing_time_zone,
     expectsPhoto: visit.expects_photo,
     expectsKeyPhoto: visit.expects_key_photo,
     photoUri: visit.expects_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'plate'))?.uri ?? null : null,
     keyPhotoUri: visit.expects_key_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'key'))?.uri ?? null : null,
   }));
-  return { vehicles, dedicatedCapacity: access.data.dedicated_capacity };
+  return {
+    vehicles,
+    dedicatedCapacity: access.data.dedicated_capacity,
+    billingTimeZone: context.billingTimeZone,
+    serverNow: context.serverNow,
+  };
 }
 
 export async function readCloudBilling({ client, parkingId }: CloudRegister, signal: AbortSignal) {
@@ -250,13 +262,14 @@ export async function readCloudReports({ client, parkingId }: CloudRegister, sig
 
 export async function saveCloudService(
   { client }: CloudRegister, visitId: string, service: VisitService, remove: boolean,
+  billingTimeZone?: string | null,
 ) {
   const table = client.from('parking_visit_services');
   const { data, error } = remove
     ? await table.delete().eq('visit_id', visitId).eq('id', service.id).select('id')
     : await table.upsert({
       id: service.id, visit_id: visitId, kind: service.kind, performed_on: service.performedOn,
-      time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      time_zone: billingTimeZone ?? new Intl.DateTimeFormat().resolvedOptions().timeZone,
     }, { onConflict: 'id', ignoreDuplicates: true });
   if (error?.code === 'PGRST204' || error?.code === '42703') {
     throw new Error('Applique la migration Supabase 009 pour enregistrer les prestations en heure locale.');
@@ -275,7 +288,7 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
     key_text: vehicle.keyNumber,
     aisle_text: vehicle.aisle,
     model_text: vehicle.makeModel ?? null,
-    device_at: vehicle.entryAt,
+    device_at: null,
   });
   if (error?.code === 'PGRST202') {
     throw new Error('Applique la migration Supabase 014 pour enregistrer les entrées avec les photos de clé.');

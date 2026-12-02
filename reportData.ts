@@ -28,8 +28,8 @@ export function filterVehicleReport(vehicles: Vehicle[], start: string, end: str
   const plateQuery = query.replace(/[\s.\p{Pd}]+/gu, '');
   return vehicles.filter((visit) => {
     if (status === 'active' && visit.exitAt || status === 'history' && !visit.exitAt) return false;
-    if (start && visit.exitAt && billingDate(visit.exitAt, visit.exitTimeKnown) < start) return false;
-    if (end && billingDate(visit.entryAt, visit.entryTimeKnown) > end) return false;
+    if (start && visit.exitAt && billingDate(visit.exitAt, visit.exitTimeKnown, visit.billingTimeZone) < start) return false;
+    if (end && billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone) > end) return false;
     return !query || (!!plateQuery && visit.plate.includes(plateQuery))
       || [visit.keyNumber, visit.aisle, visit.loadingNote, visit.makeModel].some(
         (value) => value && normalizeReference(value).includes(query),
@@ -37,11 +37,12 @@ export function filterVehicleReport(vehicles: Vehicle[], start: string, end: str
   });
 }
 
-export function reportDateTime(value: string, timeKnown = true) {
-  const date = billingDate(value, timeKnown);
+export function reportDateTime(value: string, timeKnown = true, timeZone?: string | null) {
+  const date = billingDate(value, timeKnown, timeZone);
   if (!timeKnown) return date;
   const time = new Date(value).toLocaleTimeString('fr-FR', {
     hour: '2-digit', minute: '2-digit', second: '2-digit',
+    timeZone: timeZone ?? undefined,
   });
   return `${date} ${time}`;
 }
@@ -55,8 +56,8 @@ export function vehicleReportRow(visit: Vehicle, asOf: number) {
     makeModel: visit.makeModel ?? '',
     keyNumber: visit.keyNumber ?? '',
     aisle: visit.aisle ?? '',
-    entry: reportDateTime(visit.entryAt, visit.entryTimeKnown),
-    exit: visit.exitAt ? reportDateTime(visit.exitAt, visit.exitTimeKnown) : '',
+    entry: reportDateTime(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone),
+    exit: visit.exitAt ? reportDateTime(visit.exitAt, visit.exitTimeKnown, visit.billingTimeZone) : '',
     status: visit.exitAt ? 'Sorti' : 'Présent',
     duration: durationText,
     loadingNote: visit.loadingNote ?? '',

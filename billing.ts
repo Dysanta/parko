@@ -35,6 +35,7 @@ type BillableVisit = {
   exitAt: string | null;
   entryTimeKnown?: boolean;
   exitTimeKnown?: boolean;
+  billingTimeZone?: string | null;
   billing?: VisitBilling;
 };
 
@@ -48,11 +49,18 @@ const importedDate = new Intl.DateTimeFormat('en-GB', {
 const euro = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
 const dayMs = 86_400_000;
 
-export function billingDate(value: number | string, timeKnown = true) {
+export function billingDate(value: number | string, timeKnown = true, timeZone?: string | null) {
   const date = new Date(value);
   if (!timeKnown) {
     const [day, month, year] = importedDate.format(date).split('/');
     return `${year}-${month}-${day}`;
+  }
+  if (timeZone) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(date);
+    const valueFor = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+    return `${valueFor('year')}-${valueFor('month')}-${valueFor('day')}`;
   }
   const pad = (part: number) => String(part).padStart(2, '0');
   return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -86,6 +94,7 @@ export function calculateStatement(
   negotiatedRate: number | null = null,
   storageOverrides: DailyStorageOverride[] = [],
   visitOverrides: VisitBillingOverride[] = [],
+  billingTimeZone?: string | null,
 ) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     throw new Error('Choisis un mois de facturation valide.');
@@ -95,7 +104,7 @@ export function calculateStatement(
   nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
   const start = dayIndex(first);
   const end = nextMonth.getTime() / dayMs;
-  const today = billingDate(asOf);
+  const today = billingDate(asOf, true, billingTimeZone);
   const inMonth = (date: string) => date.startsWith(`${month}-`);
   const storageWaivers = new Map(storageOverrides
     .filter((override) => override.waivedVisitId)
@@ -106,8 +115,8 @@ export function calculateStatement(
     if (entered > asOf) return [];
     const exited = visit.exitAt ? Date.parse(visit.exitAt) : null;
     const completed = exited !== null && exited <= asOf;
-    const entryDay = billingDate(entered, visit.entryTimeKnown);
-    const exitDay = completed ? billingDate(exited, visit.exitTimeKnown) : null;
+    const entryDay = billingDate(entered, visit.entryTimeKnown, visit.billingTimeZone);
+    const exitDay = completed ? billingDate(exited, visit.exitTimeKnown, visit.billingTimeZone) : null;
     let endOfPresence = dayIndex(today) + 1;
     if (completed && exitDay) {
       // Storage is billed only for days when the vehicle is still present at
@@ -133,6 +142,7 @@ export function calculateStatement(
       plate: visit.plate, entryDay, exitDay, days, received, released, services, storageStart, storageEnd,
       waivedEntryFee: Boolean(visitOverride),
       waivedStorageDate,
+      billingTimeZone: visit.billingTimeZone ?? null,
       adjustmentReason: visitOverride?.reason ?? null,
       servicesAndMovements: (received && !visitOverride ? ENTRY_FEE : 0) + released * EXIT_FEE
         + services.reduce((sum, service) => sum + SERVICES[service.kind].cents, 0),
@@ -194,11 +204,12 @@ export function calculateLifetimeFinance(
   storageOverrides: DailyStorageOverride[] = [],
   visitOverrides: VisitBillingOverride[] = [],
   negotiatedRates: Record<string, number | null> = {},
+  billingTimeZone?: string | null,
 ) {
-  const today = billingDate(asOf);
+  const today = billingDate(asOf, true, billingTimeZone);
   const firstDate = vehicles
     .filter((visit) => Date.parse(visit.entryAt) <= asOf)
-    .map((visit) => billingDate(visit.entryAt, visit.entryTimeKnown))
+    .map((visit) => billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone))
     .sort()[0] ?? null;
   if (!firstDate) {
     return {
@@ -222,7 +233,7 @@ export function calculateLifetimeFinance(
   while (cursor.toISOString().slice(0, 7) <= lastMonth) {
     const month = cursor.toISOString().slice(0, 7);
     const statement = calculateStatement(
-      vehicles, month, asOf, negotiatedRates[month] ?? null, storageOverrides, visitOverrides,
+      vehicles, month, asOf, negotiatedRates[month] ?? null, storageOverrides, visitOverrides, billingTimeZone,
     );
     const [storage, entry, exit, ...services] = statement.rows;
     entries += statement.receipts;
@@ -249,9 +260,10 @@ export function calculateLifetimeFinance(
 export function calculateDailyFinance(
   vehicles: BillableVisit[], month: string, asOf: number, rate?: number | null,
   storageOverrides: DailyStorageOverride[] = [], visitOverrides: VisitBillingOverride[] = [],
+  billingTimeZone?: string | null,
 ) {
-  const statement = calculateStatement(vehicles, month, asOf, rate, storageOverrides, visitOverrides);
-  const today = billingDate(asOf);
+  const statement = calculateStatement(vehicles, month, asOf, rate, storageOverrides, visitOverrides, billingTimeZone);
+  const today = billingDate(asOf, true, billingTimeZone);
   const first = dayIndex(`${month}-01`);
   const storageRate = statement.storageRate;
   const days = [];

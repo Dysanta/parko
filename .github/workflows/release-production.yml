@@ -1,0 +1,78 @@
+name: PARKO manual production release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy-production:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Write verified production configuration
+        env:
+          PARKO_PROD_URL: ${{ vars.PARKO_PROD_SUPABASE_URL }}
+          PARKO_PROD_KEY: ${{ vars.PARKO_PROD_SUPABASE_PUBLISHABLE_KEY }}
+          PARKO_PROD_PARKING: ${{ vars.PARKO_PROD_PARKING_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          const expectedUrl = 'https://rrqtqtkhmazncjzcjovp.supabase.co';
+          const expectedParking = '846b0fe4-fd28-41b4-b89e-0dab6eb53c4e';
+          if (process.env.PARKO_PROD_URL !== expectedUrl ||
+              !process.env.PARKO_PROD_KEY?.startsWith('sb_publishable_') ||
+              process.env.PARKO_PROD_PARKING !== expectedParking) {
+            throw new Error('Les variables GitHub production ne correspondent pas au projet Parko de production.');
+          }
+          writeFileSync('.env.parko-production.local', [
+            `EXPO_PUBLIC_SUPABASE_URL=${expectedUrl}`,
+            `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${process.env.PARKO_PROD_KEY}`,
+            `EXPO_PUBLIC_PARKING_ID=${expectedParking}`,
+            '',
+          ].join('\n'), { mode: 0o600 });
+          NODE
+      - run: npm run export:web:production
+      - name: Deploy to production Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx --yes wrangler@4.169.0 pages deploy dist-production \
+            --project-name parko-parking --branch main \
+            --commit-hash "$GITHUB_SHA" \
+            --commit-message "$(git log -1 --format=%s "$GITHUB_SHA")"
+      - name: Record release evidence
+        run: |
+          {
+            echo "## PARKO production deployment"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- GitHub run: \`${GITHUB_RUN_ID}\`"
+            echo "- Site: https://parko-parking.pages.dev/"
+            echo "- Result: completed after lint, typecheck, and tests"
+          } >> "$GITHUB_STEP_SUMMARY"

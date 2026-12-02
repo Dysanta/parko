@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseEnv } from 'node:util';
+import { lockCloudflareHeaders } from './lock-cloudflare-headers.mjs';
 
 const expectedRef = 'ctwmoatvtiwobaobmjsl';
 const expectedParkingId = '10000000-0000-4000-8000-000000000001';
@@ -31,5 +33,26 @@ const child = spawn(process.execPath, ['./node_modules/expo/bin/cli', 'export', 
   env,
   stdio: 'inherit',
 });
-child.on('exit', (code) => { process.exitCode = code ?? 1; });
+child.on('exit', (code) => {
+  if (code !== 0) { process.exitCode = code ?? 1; return; }
+  try {
+    function collectFiles(directory) {
+      return readdirSync(directory).flatMap((name) => {
+        const path = join(directory, name);
+        return statSync(path).isDirectory() ? collectFiles(path) : [path];
+      });
+    }
+    const files = collectFiles('dist-preview').filter((file) => /\.(?:js|html|json|map)$/.test(file));
+    if (!files.length) throw new Error('Export refusé : aucun bundle Web n’a été produit.');
+    const bundle = files.map((file) => readFileSync(file, 'utf8')).join('\n');
+    if (bundle.includes('sb_secret_') || bundle.includes('rrqtqtkhmazncjzcjovp')
+      || !bundle.includes(expectedUrl)) {
+      throw new Error('Export refusé : bundle incomplet, clé secrète ou référence de production détectée.');
+    }
+    lockCloudflareHeaders('dist-preview', expectedRef);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Export de prévisualisation refusé.');
+    process.exitCode = 1;
+  }
+});
 child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });

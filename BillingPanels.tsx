@@ -53,18 +53,19 @@ export function Choice({ label, selected, disabled, destructive, onPress }: {
   );
 }
 
-export function StatementPanel({ vehicles, asOf, unavailable, onClose, storageOverrides = [], visitOverrides = [] }: {
+export function StatementPanel({ vehicles, asOf, billingTimeZone, unavailable, onClose, storageOverrides = [], visitOverrides = [] }: {
   vehicles: Vehicle[]; asOf: number; unavailable: string | null; onClose: () => void;
+  billingTimeZone?: string | null;
   storageOverrides?: DailyStorageOverride[];
   visitOverrides?: VisitBillingOverride[];
 }) {
-  const [month, setMonth] = useState(() => billingDate(asOf).slice(0, 7));
+  const [month, setMonth] = useState(() => billingDate(asOf, true, billingTimeZone).slice(0, 7));
   const [customRate, setCustomRate] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= billingDate(asOf).slice(0, 7);
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= billingDate(asOf, true, billingTimeZone).slice(0, 7);
   const report = !unavailable && validMonth
-    ? calculateStatement(vehicles, month, asOf, parseRate(customRate), storageOverrides, visitOverrides)
+    ? calculateStatement(vehicles, month, asOf, parseRate(customRate), storageOverrides, visitOverrides, billingTimeZone)
     : null;
 
   async function exportPdf() {
@@ -148,7 +149,7 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
 }) {
   const [service, setService] = useState<ServiceKind>();
   const [removalId, setRemovalId] = useState<string | null>(null);
-  const [day, setDay] = useState(() => billingDate(visit.exitAt ?? asOf, visit.exitAt ? visit.exitTimeKnown : true));
+  const [day, setDay] = useState(() => billingDate(visit.exitAt ?? asOf, visit.exitAt ? visit.exitTimeKnown : true, visit.billingTimeZone));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
@@ -176,8 +177,9 @@ export function VisitBillingPanel({ visit, asOf, unavailable, canRemove, onChang
 
   function add() {
     if (!service || working.current) return;
-    const lastDay = billingDate(visit.exitAt ?? asOf, visit.exitAt ? visit.exitTimeKnown : true);
-    if (!validBillingDate(day) || day < billingDate(visit.entryAt, visit.entryTimeKnown) || day > lastDay || day > billingDate(asOf)) {
+    const lastDay = billingDate(visit.exitAt ?? asOf, visit.exitAt ? visit.exitTimeKnown : true, visit.billingTimeZone);
+    if (!validBillingDate(day) || day < billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone)
+      || day > lastDay || day > billingDate(asOf, true, visit.billingTimeZone)) {
       setError('Saisis une date de réalisation comprise dans le séjour au format AAAA-MM-JJ.');
       return;
     }

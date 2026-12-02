@@ -28,9 +28,9 @@ test('splits a stay across months and charges each movement or service only once
   const october = calculateStatement([visit], '2026-10', asOf);
   const november = calculateStatement([visit], '2026-11', asOf, 170);
   assert.deepEqual(october.rows.map((row) => row.quantity), [1, 1, 0, 1, 0, 0, 0]);
-  assert.deepEqual(november.rows.map((row) => row.quantity), [2, 0, 1, 0, 1, 1, 1]);
+  assert.deepEqual(november.rows.map((row) => row.quantity), [1, 0, 1, 0, 1, 1, 1]);
   assert.equal(october.total, 1799);
-  assert.equal(november.total, 7040);
+  assert.equal(november.total, 6870);
   assert.equal(calculateStatement([visit], '2026-11', asOf).total, null);
 });
 
@@ -55,7 +55,7 @@ function withTimeZone(zone, check) {
   const previous = process.env.TZ;
   process.env.TZ = zone;
   try {
-    check();
+    return check();
   } finally {
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
@@ -78,7 +78,7 @@ test('moves a UTC month boundary with the device time zone and preserves importe
     const november = calculateDailyFinance([visit], '2026-11', asOf);
     assert.equal(november.days[0].entries, 1);
     assert.equal(november.days[0].exits, 1);
-    assert.equal(november.days[0].stored, 1);
+    assert.equal(november.days[0].stored, 0);
   });
 });
 
@@ -98,12 +98,12 @@ test('applies the monthly band to all storage and keeps the movement fees at eac
     const statement = calculateStatement(visits, '2026-11', asOf);
     assert.equal(statement.receipts, entries);
     assert.equal(statement.rows[0].rate, rate);
-    assert.equal(statement.rows[0].quantity, entries);
+    assert.equal(statement.rows[0].quantity, 0);
     assert.equal(statement.rows[1].quantity, entries);
     assert.equal(statement.rows[2].quantity, entries);
-    assert.equal(statement.total, rate === null ? null : entries * (rate + 800 + 700));
+    assert.equal(statement.total, entries * (800 + 700));
     const withQuote = calculateStatement(visits, '2026-11', asOf, 125);
-    assert.equal(withQuote.total, entries * ((rate ?? 125) + 800 + 700));
+    assert.equal(withQuote.total, entries * (800 + 700));
   }
 });
 
@@ -125,9 +125,93 @@ test('daily revenue and occupancy reconcile with the monthly statement', () => {
   const { days, statement } = result;
   assert.equal(result.storageRate, 199);
   assert.deepEqual(days.map(({ entries, exits, stored, present }) => [entries, exits, stored, present]), [
-    [0, 0, 1, 1], [1, 1, 2, 1], [0, 0, 1, 1],
+    [0, 0, 1, 1], [1, 1, 1, 1], [0, 0, 1, 1],
   ]);
-  assert.deepEqual(days.map((day) => day.total), [199, 2698, 199]);
+  assert.deepEqual(days.map((day) => day.total), [199, 2499, 199]);
   assert.equal(days.at(-1).cumulative, statement.total);
   assert.equal(calculateDailyFinance(visits.slice(0, 1), '2026-11', asOf).days.at(-1).cumulative, null);
+});
+
+test('uses the parking timezone consistently across devices for same-day entry and exit', () => {
+  const visit = {
+    id: 'stay-1', plate: 'AB123CD', entryAt: '2026-11-01T00:30:00Z', exitAt: '2026-11-01T22:30:00Z',
+    entryTimeKnown: true, exitTimeKnown: true, billingTimeZone: 'Europe/Paris',
+  };
+  const asOf = Date.parse('2026-11-03T12:00:00Z');
+  const expected = withTimeZone('America/Los_Angeles', () => calculateDailyFinance(
+    [visit], '2026-11', asOf, null, [], [], 'Europe/Paris',
+  ));
+  const otherDevice = withTimeZone('Pacific/Auckland', () => calculateDailyFinance(
+    [visit], '2026-11', asOf, null, [], [], 'Europe/Paris',
+  ));
+  assert.deepEqual(otherDevice.days, expected.days);
+  assert.equal(expected.statement.visits[0].entryDay, '2026-11-01');
+  assert.equal(expected.statement.visits[0].exitDay, '2026-11-01');
+  assert.equal(expected.days[0].entries, 1);
+  assert.equal(expected.days[0].exits, 1);
+  assert.equal(expected.days[0].stored, 0);
+  assert.equal(expected.statement.total, 1500);
+});
+
+test('charges the exit day only when the vehicle remains present at the end of the parking day', () => {
+  const visit = {
+    id: 'stay-2', plate: 'AB123CD', entryAt: '2026-11-01T22:30:00Z', exitAt: '2026-11-02T23:30:00Z',
+    entryTimeKnown: true, exitTimeKnown: true, billingTimeZone: 'Europe/Paris',
+  };
+  const asOf = Date.parse('2026-11-04T12:00:00Z');
+  const { days, statement } = calculateDailyFinance([visit], '2026-11', asOf, null, [], [], 'Europe/Paris');
+  assert.equal(statement.visits[0].entryDay, '2026-11-01');
+  assert.equal(statement.visits[0].exitDay, '2026-11-03');
+  assert.equal(statement.storageDays, 2);
+  assert.deepEqual(days.slice(0, 3).map(({ date, stored, present }) => [date, stored, present]), [
+    ['2026-11-01', 1, 1], ['2026-11-02', 1, 1], ['2026-11-03', 0, 0],
+  ]);
+});
+
+test('attributes entry and exit to parking-local dates after midnight and corrected exit dates', () => {
+  const visit = {
+    id: 'stay-3', plate: 'AB123CD', entryAt: '2026-11-01T20:30:00Z', exitAt: '2026-11-01T21:30:00Z',
+    entryTimeKnown: true, exitTimeKnown: true, billingTimeZone: 'Europe/Paris',
+  };
+  const corrected = { ...visit, exitAt: '2026-11-01T23:30:00Z' };
+  const asOf = Date.parse('2026-11-04T12:00:00Z');
+  const sameDay = calculateStatement([visit], '2026-11', asOf, null, [], [], 'Europe/Paris');
+  const afterMidnight = calculateStatement([corrected], '2026-11', asOf, null, [], [], 'Europe/Paris');
+  assert.equal(sameDay.visits[0].exitDay, '2026-11-01');
+  assert.equal(sameDay.storageDays, 0);
+  assert.equal(afterMidnight.visits[0].exitDay, '2026-11-02');
+  assert.equal(afterMidnight.storageDays, 1);
+  assert.equal(afterMidnight.total - sameDay.total, 199);
+});
+
+test('parking-local billing dates remain stable across daylight-saving transitions', () => {
+  const spring = {
+    plate: 'AB123CD', entryAt: '2026-03-28T23:30:00Z', exitAt: '2026-03-29T01:30:00Z',
+    billingTimeZone: 'Europe/Paris',
+  };
+  const autumn = {
+    plate: 'CD456EF', entryAt: '2026-10-24T22:30:00Z', exitAt: '2026-10-25T01:30:00Z',
+    billingTimeZone: 'Europe/Paris',
+  };
+  withTimeZone('America/Los_Angeles', () => {
+    assert.equal(billingDate(spring.entryAt, true, spring.billingTimeZone), '2026-03-29');
+    assert.equal(billingDate(spring.exitAt, true, spring.billingTimeZone), '2026-03-29');
+    assert.equal(billingDate(autumn.entryAt, true, autumn.billingTimeZone), '2026-10-25');
+    assert.equal(billingDate(autumn.exitAt, true, autumn.billingTimeZone), '2026-10-25');
+  });
+});
+
+test('applies exceptional daily storage corrections to the current parking-local baseline', () => {
+  const visits = [
+    { id: 'stay-4', plate: 'AB123CD', entryAt: '2026-11-01T08:00:00Z', exitAt: null, billingTimeZone: 'Europe/Paris' },
+    { id: 'stay-5', plate: 'CD456EF', entryAt: '2026-11-01T09:00:00Z', exitAt: null, billingTimeZone: 'Europe/Paris' },
+  ];
+  const asOf = Date.parse('2026-11-01T12:00:00Z');
+  const corrected = calculateDailyFinance(visits, '2026-11', asOf, null, [{
+    serviceDate: '2026-11-01', rawBilledVehicles: 2, billedVehicles: 1, reason: 'Correction validée',
+  }], [], 'Europe/Paris');
+  assert.equal(corrected.days[0].present, 2);
+  assert.equal(corrected.days[0].stored, 1);
+  assert.equal(corrected.days[0].storageRevenue, 199);
+  assert.equal(corrected.statement.storageDays, 1);
 });

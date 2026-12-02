@@ -18,7 +18,8 @@
       ],
       "expo-ocr-kit",
       "expo-sharing",
-      "expo-router"
+      "expo-router",
+      "expo-secure-store"
     ],
     "ios": {
       "supportsTablet": true,

@@ -60,6 +60,7 @@ import { registerMode } from './registerEnvironment';
 import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
 import type { EntryPhoto, EntryPhotoKind, EntryPhotos } from './entryOcr';
 import { ActivityTextInput as TextInput, SessionActivity, useIdleSession } from './sessionActivity';
+import { checkSecureAuthStorage } from './secureAuthStorage';
 import { EntryDocumentPanel } from './EntryDocumentPanel';
 
 type VehicleFilter = 'active' | 'history';
@@ -172,8 +173,14 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   const { auth } = cloud.client;
   const expireSession = useCallback(() => {
     setSession(null);
-    setError('Session fermée après une heure d’inactivité. Reconnecte-toi pour continuer.');
-    void auth.signOut({ scope: 'local' }).catch(() => {});
+    setError('Session fermée sur cet appareil après une heure d’inactivité. Reconnecte-toi pour continuer.');
+    void auth.signOut({ scope: 'local' }).then(({ error: revokeError }) => {
+      if (revokeError) {
+        setError(`Session fermée sur cet appareil après une heure d’inactivité. Le serveur n’a pas confirmé la révocation : ${getErrorMessage(revokeError)}`);
+      }
+    }).catch(() => {
+      setError('La session a expiré, mais le jeton sécurisé n’a pas pu être supprimé. Ferme l’application puis reconnecte-toi.');
+    });
   }, [auth]);
   const idle = useIdleSession(session, cloud.parkingId, expireSession);
 
@@ -201,6 +208,7 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
     setBusy(true);
     setError(null);
     try {
+      if (Platform.OS !== 'web') await checkSecureAuthStorage();
       const result = await auth.signInWithPassword({ email: email.trim(), password });
       if (result.error) throw result.error;
       setPassword('');
@@ -214,9 +222,12 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   async function signOut() {
     try {
       const result = await auth.signOut({ scope: 'local' });
-      if (result.error) throw result.error;
+      if (result.error) {
+        setSession(null);
+        showAlert('Déconnexion locale effectuée', `Le jeton de cet appareil a été supprimé, mais le serveur n’a pas confirmé la révocation : ${getErrorMessage(result.error)}`);
+      }
     } catch (problem) {
-      showAlert('Déconnexion impossible', getErrorMessage(problem));
+      showAlert('Jeton local non supprimé', `La session sécurisée n’a pas pu être effacée de cet appareil : ${getErrorMessage(problem)}`);
     }
   }
 
@@ -383,6 +394,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [isSaving, setIsSaving] = useState(false);
   const [isRecoveringCamera, setIsRecoveringCamera] = useState(Platform.OS === 'android');
   const [now, setNow] = useState(Date.now);
+  const [billingTimeZone, setBillingTimeZone] = useState<string | null>(null);
+  const serverClockOffset = useRef(0);
   const storedVehiclesRef = useRef<Vehicle[] | null>(null);
   const registerLoad = useRef<Promise<Awaited<ReturnType<typeof loadLocalRegister>>> | null>(null);
   const photoCache = useRef<PhotoCache>(new Map());
@@ -393,6 +406,10 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const plateInput = useRef<ComponentRef<typeof TextInput>>(null);
   const keyInput = useRef<ComponentRef<typeof TextInput>>(null);
   const cameraRecovery = useRef<ReturnType<typeof recoverCameraDraft> | null>(null);
+
+  function currentTime() {
+    return Date.now() + serverClockOffset.current;
+  }
 
   useEffect(() => {
     if (cloud) return;
@@ -445,7 +462,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         if (controller.signal.aborted) return;
         setVehicles(loaded.vehicles.map((vehicle) => ({ ...vehicle, billing: billing.data?.get(vehicle.id) })));
         setCapacity(loaded.dedicatedCapacity);
-        setNow(Date.now());
+        serverClockOffset.current = Date.parse(loaded.serverNow) - Date.now();
+        setBillingTimeZone(loaded.billingTimeZone);
+        setNow(Date.parse(loaded.serverNow));
         setStorageOverrides(overrides.data ?? []);
         setVisitBillingOverrides(visitOverrides.data ?? []);
         setBillingError(billing.error ?? overrides.error ?? visitOverrides.error);
@@ -499,9 +518,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    const timer = setInterval(() => setNow(currentTime()), 60_000);
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') setNow(Date.now());
+      if (state === 'active') setNow(currentTime());
     });
     return () => {
       clearInterval(timer);
@@ -536,9 +555,10 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const normalizedPlate = normalizePlate(plate);
   const isValidPlate = /^[\p{L}\p{N}]{1,32}$/u.test(normalizedPlate);
   const validEntryDetails = validParkingPosition(entryDetails.keyNumber, entryDetails.aisle);
-  const today = billingDate(now);
-  const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown) === today).length;
-  const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt && billingDate(vehicle.exitAt, vehicle.exitTimeKnown) === today).length;
+  const today = billingDate(now, true, billingTimeZone);
+  const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown, vehicle.billingTimeZone) === today).length;
+  const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt
+    && billingDate(vehicle.exitAt, vehicle.exitTimeKnown, vehicle.billingTimeZone) === today).length;
   const incomplete = vehicles.filter(isVisitIncomplete).length;
   const freeSpots = Math.max(0, capacity - activeVehicles.length);
   const availableSpotsPct = capacity > 0 ? Math.round((freeSpots / capacity) * 100) : 0;
@@ -599,7 +619,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       setEntryTimeText('');
       return;
     }
-    const current = new Date();
+    const current = new Date(currentTime());
     setEntryDateText(formatEntryDateInput(current));
     setEntryTimeText(formatEntryTimeInput(current));
     setManualEntryDate(true);
@@ -738,8 +758,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       return;
     }
 
-    const recordedAt = new Date();
-    const entryAt = manualEntryDate ? parseEntryDateTime(entryDateText, entryTimeText) : recordedAt;
+    const recordedAt = new Date(currentTime());
+    const entryAt = !cloud && manualEntryDate ? parseEntryDateTime(entryDateText, entryTimeText) : recordedAt;
     if (!entryAt) {
       showAlert('Date invalide', 'Saisissez une date au format AAAA-MM-JJ et une heure au format HH:MM.');
       return;
@@ -823,11 +843,11 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       const deviceTime = Date.now();
       await withLocalRelease(document.number, (saved, documents) => updateVehicles((current) =>
         applyLocalRelease(saved, current, deviceTime, documents)));
-      setNow(Date.now());
+      setNow(currentTime());
       return;
     }
     const confirmedAt = await confirmCloudRelease(document.number, cloud);
-    setNow(Date.now());
+    setNow(currentTime());
     setLoadAttempt((attempt) => attempt + 1);
     return confirmedAt;
   }
@@ -836,7 +856,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     if (!canManage) throw new Error('Seul un responsable peut corriger la date d’un enlèvement.');
     if (!canEdit) throw new Error('Actualise le registre avant de corriger la date d’un enlèvement.');
     const savedDate = await changeReleaseConfirmationDate(document.number, confirmedAt, cloud);
-    setNow(Date.now());
+    setNow(currentTime());
     setLoadAttempt((attempt) => attempt + 1);
     return savedDate;
   }
@@ -885,8 +905,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 
     function update(visit: Vehicle): Vehicle {
       const { service, remove } = action;
-      if (!remove && (service.performedOn < billingDate(visit.entryAt, visit.entryTimeKnown)
-        || service.performedOn > billingDate(visit.exitAt ?? Date.now(), visit.exitAt ? visit.exitTimeKnown : true))) {
+      if (!remove && (service.performedOn < billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone)
+        || service.performedOn > billingDate(visit.exitAt ?? now, visit.exitAt ? visit.exitTimeKnown : true, visit.billingTimeZone))) {
         throw new Error('La date de réalisation doit être comprise dans le séjour.');
       }
       const remaining = (visit.billing?.services ?? []).filter((item) => item.id !== service.id);
@@ -894,7 +914,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     }
 
     if (cloud) {
-      await saveCloudService(cloud, id, action.service, action.remove);
+      await saveCloudService(cloud, id, action.service, action.remove,
+        vehicles.find((visit) => visit.id === id)?.billingTimeZone);
       setVehicles((current) => current.map((visit) => {
         if (visit.id !== id) return visit;
         try {
@@ -967,7 +988,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             {visibleTabs.map(({ id, label }) => (
               <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === selectedTab }}
                 onPress={() => {
-                  setNow(Date.now());
+                  setNow(currentTime());
                   router.setParams({ tab: id });
                 }} style={[styles.workspaceTab, isWide && styles.sideTab, id === selectedTab && styles.workspaceTabSelected]}>
                 <Text style={styles.workspaceTabLabel}>{label}</Text>
@@ -982,7 +1003,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             keyboardShouldPersistTaps="handled"
           >
             {selectedTab !== 'parking' ? (
-              <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now} storageOverrides={storageOverrides}
+              <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now}
+                billingTimeZone={billingTimeZone} storageOverrides={storageOverrides}
                 visitOverrides={visitBillingOverrides}
                 localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
             ) : (
@@ -993,6 +1015,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                       weekday: 'long',
                       day: 'numeric',
                       month: 'long',
+                      timeZone: billingTimeZone ?? undefined,
                     })}
                   </Text>
                   <Pressable
@@ -1008,7 +1031,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 
                 <View style={styles.vehicleActions}>
                   {canManage && <Pressable accessibilityRole="button" onPress={() => {
-                    setNow(Date.now());
+                    setNow(currentTime());
                     setShowStatement(true);
                   }} style={[styles.exitButton, styles.actionButton]}>
                     <Text style={styles.exitButtonText}>Facturation</Text>
@@ -1026,7 +1049,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                     <Text style={styles.exitButtonText}>Bon de sortie</Text>
                   </Pressable>
                   <Pressable accessibilityRole="button" disabled={!canEdit}
-                    onPress={() => { setNow(Date.now()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
+                    onPress={() => { setNow(currentTime()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
                     <Text style={styles.exitButtonText}>Rapport des sorties</Text>
                   </Pressable>
                 </View>
@@ -1173,7 +1196,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                         wide={isWide}
                         onEdit={canEdit ? () => setDetailVisitId(vehicle.id) : undefined}
                         onBilling={() => {
-                          setNow(Date.now());
+                          setNow(currentTime());
                           setBillingVisitId(vehicle.id);
                         }}
                       />
@@ -1213,7 +1236,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       )}
       {canManage && showStatement && (
         <StatementPanel
-          vehicles={vehicles} asOf={now} unavailable={billingUnavailable} storageOverrides={storageOverrides}
+          vehicles={vehicles} asOf={now} billingTimeZone={billingTimeZone} unavailable={billingUnavailable} storageOverrides={storageOverrides}
           visitOverrides={visitBillingOverrides}
           onClose={() => setShowStatement(false)}
         />
@@ -1294,15 +1317,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             <View style={styles.timeInfo}>
               <Text style={styles.timeInfoIcon}>◷</Text>
               <Text style={styles.timeInfoText}>
-                Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement
+                {cloud ? 'Date et heure enregistrées par le serveur selon le fuseau du parking.'
+                  : 'Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement'}
               </Text>
             </View>
-            <Choice
+            {!cloud && <Choice
               disabled={isEntryBusy}
               label={manualEntryDate ? 'Revenir à la date et à l’heure actuelles' : 'Saisir manuellement la date et l’heure d’entrée'}
               onPress={toggleManualEntryDate}
-            />
-            {manualEntryDate && (
+            />}
+            {!cloud && manualEntryDate && (
               <View style={styles.entryDateFields}>
                 <View style={styles.entryDateField}>
                   <Text style={styles.inputLabel}>DATE D’ENTRÉE · AAAA-MM-JJ</Text>

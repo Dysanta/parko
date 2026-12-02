@@ -1,0 +1,80 @@
+name: PARKO quality and preview
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, types, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy-preview:
+    name: Publish validated commit to test preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: preview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Write isolated test configuration
+        env:
+          PARKO_TEST_URL: ${{ vars.PARKO_TEST_SUPABASE_URL }}
+          PARKO_TEST_KEY: ${{ vars.PARKO_TEST_SUPABASE_PUBLISHABLE_KEY }}
+          PARKO_TEST_PARKING: ${{ vars.PARKO_TEST_PARKING_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          const expectedUrl = 'https://ctwmoatvtiwobaobmjsl.supabase.co';
+          const expectedParking = '10000000-0000-4000-8000-000000000001';
+          if (process.env.PARKO_TEST_URL !== expectedUrl ||
+              !process.env.PARKO_TEST_KEY?.startsWith('sb_publishable_') ||
+              process.env.PARKO_TEST_PARKING !== expectedParking) {
+            throw new Error('Les variables de l’environnement GitHub preview ne pointent pas toutes vers le projet de test.');
+          }
+          writeFileSync('.env.parko-preview.local', [
+            `EXPO_PUBLIC_SUPABASE_URL=${expectedUrl}`,
+            `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${process.env.PARKO_TEST_KEY}`,
+            `EXPO_PUBLIC_PARKING_ID=${expectedParking}`,
+            'EXPO_PUBLIC_REQUIRE_SHARED_REGISTER=true',
+            'EXPO_PUBLIC_PARKO_MODE=release',
+            '',
+          ].join('\n'), { mode: 0o600 });
+          NODE
+      - run: npm run export:web:preview
+      - name: Deploy only to Cloudflare test Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npm run deploy:web:preview
+      - name: Record release evidence
+        run: |
+          {
+            echo "## PARKO preview deployment"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- GitHub run: \`${GITHUB_RUN_ID}\`"
+            echo "- Site: https://parko-parking-test.pages.dev/"
+            echo "- Result: completed after lint, typecheck, and tests"
+          } >> "$GITHUB_STEP_SUMMARY"
