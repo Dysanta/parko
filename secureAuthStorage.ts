@@ -113,7 +113,9 @@ export const secureAuthStorage = {
 };
 
 export async function checkSecureAuthStorage() {
-  const key = `@parko/storage-check-${Date.now().toString(36)}`;
+  // SecureStore keys only accept alphanumeric characters, dots, hyphens, and
+  // underscores. Keep this health check within that native API constraint.
+  const key = `parko-storage-check-${Date.now().toString(36)}`;
   const value = 'secure-storage-ready';
   try {
     await SecureStore.setItemAsync(key, value);
