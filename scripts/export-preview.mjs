@@ -1,0 +1,35 @@
+import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { parseEnv } from 'node:util';
+
+const expectedRef = 'ctwmoatvtiwobaobmjsl';
+const expectedParkingId = '10000000-0000-4000-8000-000000000001';
+const values = parseEnv(readFileSync('.env.parko-preview.local', 'utf8'));
+const expectedUrl = `https://${expectedRef}.supabase.co`;
+
+if (values.EXPO_PUBLIC_SUPABASE_URL !== expectedUrl) {
+  throw new Error('Export refusé : .env.parko-preview.local doit cibler le projet Supabase de test dédié.');
+}
+if (!values.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_')) {
+  throw new Error('Export refusé : clé publiable du projet de test manquante.');
+}
+if (values.EXPO_PUBLIC_PARKING_ID !== expectedParkingId) {
+  throw new Error('Export refusé : identifiant du parking de test incorrect.');
+}
+
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('EXPO_PUBLIC_')));
+Object.assign(env, {
+  EXPO_NO_DOTENV: '1',
+  EXPO_PUBLIC_SUPABASE_URL: values.EXPO_PUBLIC_SUPABASE_URL,
+  EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: values.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+  EXPO_PUBLIC_PARKING_ID: expectedParkingId,
+  EXPO_PUBLIC_REQUIRE_SHARED_REGISTER: 'true',
+  EXPO_PUBLIC_PARKO_MODE: 'release',
+});
+
+const child = spawn(process.execPath, ['./node_modules/expo/bin/cli', 'export', '--platform', 'web', '--output-dir', 'dist-preview'], {
+  env,
+  stdio: 'inherit',
+});
+child.on('exit', (code) => { process.exitCode = code ?? 1; });
+child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });

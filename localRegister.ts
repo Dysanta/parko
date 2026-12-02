@@ -5,12 +5,15 @@ import { registerStorageKey } from './registerEnvironment';
 
 export const STORAGE_KEY = registerStorageKey('@stationnement/vehicles');
 export const RECOVERY_KEY = registerStorageKey('@stationnement/vehicles-recovery/');
+let registerWrite = Promise.resolve();
 
 export function withLocalRegisterWrite<T>(write: () => Promise<T>) {
   if (typeof navigator !== 'undefined' && navigator.locks) {
     return navigator.locks.request(STORAGE_KEY, write);
   }
-  return write();
+  const result = registerWrite.then(write);
+  registerWrite = result.then(() => {}, () => {});
+  return result;
 }
 
 function isVehicle(value: unknown): value is Vehicle {
@@ -23,6 +26,7 @@ function isVehicle(value: unknown): value is Vehicle {
     typeof vehicle.entryAt === 'string' &&
     Number.isFinite(Date.parse(vehicle.entryAt)) &&
     (typeof vehicle.photoUri === 'string' || vehicle.photoUri === null) &&
+    (vehicle.keyPhotoUri == null || typeof vehicle.keyPhotoUri === 'string') &&
     (vehicle.exitAt === null ||
       (typeof vehicle.exitAt === 'string' && Number.isFinite(Date.parse(vehicle.exitAt)))) &&
     ['keyNumber', 'aisle', 'makeModel', 'loadingNote'].every((key) =>

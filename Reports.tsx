@@ -1,6 +1,7 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import { billingDate, calculateDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate } from './billing';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { billingDate, calculateDailyFinance, calculateLifetimeFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { exportReportCsv, exportReportPdf } from './billingDocument';
 import { readCloudReports, type CloudRegister, type ReportsSnapshot, type Vehicle } from './cloudRegister';
 import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS, VEHICLE_REPORT_FIELDS, type ReportStatus } from './reportData';
@@ -9,7 +10,7 @@ import { COLORS } from './theme';
 type ReportKind = 'vehicles' | 'finance';
 type ReportData = { vehicles: Vehicle[]; asOf: number };
 const financeColumns = [
-  'Date', 'Entrées', 'Sorties', 'Véhicules stockés', 'CA entrées HT', 'CA sorties HT',
+  'Date', 'Entrées', 'Sorties', 'Véhicules facturés (présents fin de jour)', 'CA entrées HT', 'CA sorties HT',
   'CA stockage HT', 'CA prestations HT', 'CA total jour HT', 'CA cumulé du mois HT', 'Présents fin de jour',
 ];
 
@@ -73,8 +74,10 @@ function VehicleReport({ vehicles, asOf }: ReportData) {
 
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>Rapport des véhicules</Text>
-      <Text style={styles.description}>Une ligne par séjour. Laisse les dates vides pour inclure tout le registre.</Text>
+      <View style={styles.headerCard}>
+        <Text accessibilityRole="header" style={styles.title}>Rapport des véhicules</Text>
+        <Text style={styles.description}>Une ligne par séjour. Laisse les dates vides pour inclure tout le registre.</Text>
+      </View>
       <View style={styles.actions}>
         <View style={styles.field}>
           <Text style={styles.label}>Du</Text>
@@ -122,13 +125,21 @@ function VehicleReport({ vehicles, asOf }: ReportData) {
   );
 }
 
-function FinanceReport({ vehicles, asOf }: ReportData) {
+function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: ReportData & {
+  storageOverrides: DailyStorageOverride[]; visitOverrides: VisitBillingOverride[];
+}) {
   const { width } = useWindowDimensions();
   const today = billingDate(asOf);
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [requestedRate, setRequestedRate] = useState('');
+  const [negotiatedRates, setNegotiatedRates] = useState<Record<string, string>>({});
+  const requestedRate = negotiatedRates[month] ?? '';
+  const setRequestedRate = (value: string) => setNegotiatedRates((current) => ({ ...current, [month]: value }));
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
-  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate)) : null;
+  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides) : null;
+  const lifetime = calculateLifetimeFinance(
+    vehicles, asOf, storageOverrides, visitOverrides,
+    Object.fromEntries(Object.entries(negotiatedRates).map(([key, value]) => [key, parseRate(value)])),
+  );
   const money = (value: number | null) => value === null ? 'Tarif à définir' : formatEuros(value);
   const csvMoney = (value: number | null) => value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
   const createRows = (format: (value: number | null) => string) => (finance?.days ?? []).map((day) => [
@@ -139,12 +150,37 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
 
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.title}>Suivi financier</Text>
-      <Text style={styles.description}>{STORAGE_DAY_LABEL} Les montants sont hors taxes.</Text>
+      <View style={styles.headerCard}>
+        <Text accessibilityRole="header" style={styles.title}>Suivi financier</Text>
+        <Text style={styles.description}>{STORAGE_DAY_LABEL} Les montants sont hors taxes.</Text>
+      </View>
+      <View style={styles.summary}>
+        <Text style={styles.highlight}>CA cumulé depuis la première entrée · {money(lifetime.total)}</Text>
+        <Text style={styles.description}>
+          {lifetime.fromDate ? `Du ${lifetime.fromDate} au ${lifetime.throughDate}` : 'Aucun véhicule enregistré'} · {lifetime.entries} entrée(s) · {lifetime.exits} sortie(s)
+        </Text>
+        <Text style={styles.description}>
+          Entrées {formatEuros(lifetime.entryRevenue)} · Sorties {formatEuros(lifetime.exitRevenue)} · Stockage {formatEuros(lifetime.storageRevenue)} · Prestations {formatEuros(lifetime.servicesRevenue)} HT
+        </Text>
+        {lifetime.unpricedMonths.map((unpricedMonth) => (
+          unpricedMonth === month ? (
+            <Text key={unpricedMonth} style={styles.description}>
+              Tarif de stockage à préciser pour {unpricedMonth} dans le relevé mensuel ci-dessous.
+            </Text>
+          ) : (
+            <View key={unpricedMonth} style={styles.field}>
+              <Text style={styles.label}>Tarif de stockage convenu pour {unpricedMonth} (mois sans entrée)</Text>
+              <TextInput accessibilityLabel={`Tarif de stockage convenu pour ${unpricedMonth}`} keyboardType="decimal-pad"
+                placeholder="Ex. 1,70" value={negotiatedRates[unpricedMonth] ?? ''}
+                onChangeText={(value) => setNegotiatedRates((current) => ({ ...current, [unpricedMonth]: value }))}
+                style={styles.input} />
+            </View>
+          )
+        ))}
+      </View>
       <Text style={styles.label}>Mois</Text>
       <TextInput accessibilityLabel="Mois du suivi financier" value={month} onChangeText={(value) => {
         setMonth(value);
-        setRequestedRate('');
       }} placeholder="AAAA-MM" maxLength={7} style={styles.input} />
       {!validMonth && <Text style={styles.error}>Saisis un mois en cours ou passé, au format AAAA-MM.</Text>}
       {finance && (
@@ -158,7 +194,17 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
               <Text style={styles.description}>Stockage · {formatEuros(finance.storageRate)} HT par véhicule et par jour</Text>
             )}
           </View>
-          {finance.statement.storageDays > 0 && (finance.statement.receipts === 0 || finance.statement.receipts > 200) && (
+          {finance.statement.storageOverrides.map((override) => (
+            <Text key={override.serviceDate} style={styles.description}>
+              Correction ponctuelle du {override.serviceDate} : {override.billedVehicles} véhicule(s) facturé(s). Motif : {override.reason}
+            </Text>
+          ))}
+          {finance.statement.visits.filter((visit) => visit.waivedEntryFee).map((visit) => (
+            <Text key={`${visit.plate}-${visit.entryDay}`} style={styles.description}>
+              Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
+            </Text>
+          ))}
+          {finance.statement.storageDays > 0 && finance.statement.receipts === 0 && (
             <>
               <Text style={styles.label}>Tarif de stockage convenu pour ce relevé</Text>
               <TextInput accessibilityLabel="Tarif de stockage convenu" keyboardType="decimal-pad"
@@ -188,7 +234,7 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
           ) : [...finance.days].reverse().map((day) => (
             <View key={day.date} style={styles.card}>
               <Text style={styles.label}>{day.date} · {money(day.total)} HT</Text>
-              <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · {day.stored} stocké(s) · {day.present} présent(s) fin de jour</Text>
+              <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · stockage facturé pour {day.stored} véhicule(s) présent(s) en fin de journée</Text>
               <Text style={styles.description}>Entrées {money(day.entryRevenue)} · Sorties {money(day.exitRevenue)}</Text>
               <Text style={styles.description}>Stockage {money(day.storageRevenue)} · Prestations {money(day.services)}</Text>
               <Text style={styles.label}>Cumul du mois · {money(day.cumulative)} HT</Text>
@@ -200,8 +246,10 @@ function FinanceReport({ vehicles, asOf }: ReportData) {
   );
 }
 
-export function Reports({ kind, cloud, vehicles, asOf, localError }: {
+export function Reports({ kind, cloud, vehicles, asOf, localError, storageOverrides = [], visitOverrides = [] }: {
   kind: ReportKind; cloud?: CloudRegister; vehicles: Vehicle[]; asOf: number; localError: string | null;
+  storageOverrides?: DailyStorageOverride[];
+  visitOverrides?: VisitBillingOverride[];
 }) {
   const [remote, setRemote] = useState<(ReportsSnapshot & { deviceAsOf: number }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -234,29 +282,76 @@ export function Reports({ kind, cloud, vehicles, asOf, localError }: {
       {remote && !problem && <Text style={styles.description}>Données arrêtées au {reportDateTime(remote.asOf)}</Text>}
       {problem ? <Text accessibilityRole="alert" style={styles.error}>{problem}</Text>
         : !data ? <ActivityIndicator accessibilityLabel="Chargement des rapports" color={COLORS.orangeDark} />
-          : kind === 'vehicles' ? <VehicleReport {...data} /> : <FinanceReport {...data} />}
+          : kind === 'vehicles' ? <VehicleReport {...data} /> : <FinanceReport {...data} storageOverrides={storageOverrides} visitOverrides={visitOverrides} />}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   section: { gap: 12 },
-  title: { color: COLORS.ink, fontSize: 23, fontWeight: '800' },
+  headerCard: {
+    backgroundColor: COLORS.white,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    gap: 4,
+  },
+  title: { color: COLORS.ink, fontSize: 22, fontWeight: '800' },
   label: { color: COLORS.ink, fontWeight: '800' },
   highlight: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  description: { color: COLORS.muted },
-  error: { color: COLORS.error },
+  description: { color: COLORS.muted, fontSize: 13 },
+  error: { color: COLORS.error, fontWeight: '700' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 },
-  field: { flex: 1, minWidth: 110, gap: 4 },
-  input: { borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 11, backgroundColor: COLORS.white, color: COLORS.ink },
-  button: { borderColor: COLORS.border, borderWidth: 1, borderRadius: 10, padding: 10, backgroundColor: COLORS.white },
-  buttonText: { color: COLORS.ink, fontWeight: '700' },
+  field: { flex: 1, minWidth: 120, gap: 4 },
+  input: {
+    minHeight: 46,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    fontSize: 14,
+  },
+  button: {
+    minHeight: 44,
+    justifyContent: 'center',
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: COLORS.white,
+  },
+  buttonText: { color: COLORS.ink, fontWeight: '700', fontSize: 13 },
   selected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
   disabled: { opacity: 0.5 },
-  summary: { padding: 14, gap: 5, backgroundColor: COLORS.orangeTint, borderRadius: 12 },
-  card: { padding: 12, gap: 5, backgroundColor: COLORS.white, borderRadius: 12 },
-  table: { backgroundColor: COLORS.white, borderRadius: 12 },
+  summary: {
+    padding: 16,
+    gap: 6,
+    backgroundColor: COLORS.orangeTint,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.orange,
+  },
+  card: {
+    padding: 14,
+    gap: 6,
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  table: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+  },
   tableHeader: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.orangeTint },
   tableRow: { flexDirection: 'row', borderTopColor: COLORS.border, borderTopWidth: 1 },
-  tableCell: { width: 102, padding: 9, color: COLORS.ink },
+  tableCell: { width: 108, padding: 10, color: COLORS.ink, fontSize: 12 },
 });

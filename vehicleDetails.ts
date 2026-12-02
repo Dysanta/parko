@@ -1,14 +1,26 @@
 export const DEFAULT_CAPACITY = 200;
-export const AISLES = 'ABCDEFGHIJKLMNOPQRST'.split('');
+export const AISLES = ['A', 'B', 'C'];
+export const VEHICLE_MAKES = [
+  'Acura', 'Alfa Romeo', 'Aston Martin', 'Audi', 'BAIC', 'Bentley', 'BMW', 'BYD', 'Cadillac', 'Changan',
+  'Chery', 'Chevrolet', 'Chrysler', 'Citroën', 'Cupra', 'Dacia', 'Daewoo', 'Daihatsu', 'Dodge', 'Dongfeng',
+  'DS Automobiles', 'Fiat', 'Ford', 'Foton', 'GAC', 'Geely', 'Genesis', 'GMC', 'Great Wall', 'Haval', 'Honda',
+  'Hyundai', 'Infiniti', 'Isuzu', 'Iveco', 'JAC', 'Jaguar', 'Jeep', 'Jetour', 'Kia', 'Lamborghini', 'Lancia',
+  'Land Rover', 'Lexus', 'Lincoln', 'Lotus', 'Mahindra', 'Maserati', 'Mazda', 'McLaren', 'Mercedes-Benz', 'MG',
+  'Mini', 'Mitsubishi', 'Nissan', 'Opel', 'Peugeot', 'Polestar', 'Porsche', 'Proton', 'Renault', 'Rolls-Royce',
+  'Rover', 'Saab', 'Seat', 'Škoda', 'Smart', 'SsangYong', 'Subaru', 'Suzuki', 'Tata', 'Tesla', 'Toyota',
+  'Vauxhall', 'VinFast', 'Volkswagen', 'Volvo', 'Wuling',
+];
 
 export type VehicleDetails = {
+  plate?: string;
+  entryAt?: string;
   keyNumber?: string | null;
   aisle?: string | null;
   makeModel?: string | null;
   loadingNote?: string | null;
 };
 
-export type DetailsForm = { keyNumber: string; aisle: string; makeModel: string; loadingNote: string };
+export type DetailsForm = { keyNumber: string; aisle: string; makeModel: string; loadingNote: string; plate?: string; entryAt?: string };
 
 export function detailsForm(visit?: VehicleDetails): DetailsForm {
   return {
@@ -16,6 +28,8 @@ export function detailsForm(visit?: VehicleDetails): DetailsForm {
     aisle: visit?.aisle ?? '',
     makeModel: visit?.makeModel ?? '',
     loadingNote: visit?.loadingNote ?? '',
+    plate: visit?.plate,
+    entryAt: visit?.entryAt,
   };
 }
 
@@ -29,13 +43,6 @@ export function validKey(value: string) {
 
 export function validParkingPosition(key: string, aisle: string) {
   return validKey(normalizeReference(key)) && AISLES.includes(aisle);
-}
-
-export function assertAvailableKey(visits: (VehicleDetails & { id: string; exitAt: string | null })[],
-  key: string, excludedId?: string) {
-  if (visits.some((visit) => visit.id !== excludedId && visit.exitAt === null && visit.keyNumber === key)) {
-    throw new Error('Ce numéro de clé est déjà affecté à un véhicule présent.');
-  }
 }
 
 export function validLoadingNote(value: string) {

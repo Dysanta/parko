@@ -2,11 +2,12 @@ import { printToFileAsync } from 'expo-print';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
 import { Platform } from 'react-native';
 import { File, Paths } from 'expo-file-system';
-import { PROVIDER, SERVICES, STORAGE_DAY_LABEL, formatEuros, type Statement } from './billing';
+import { ENTRY_FEE, PROVIDER, SERVICES, STORAGE_DAY_LABEL, formatEuros, type Statement } from './billing';
 import type { Vehicle } from './cloudRegister';
 import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { serializeReportCsv } from './reportData';
 import { COLORS } from './theme';
+import { formatEntryDocumentNumber, type EntryDocument } from './entryDocuments';
 
 function escapeHtml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -27,6 +28,18 @@ export function statementHtml(statement: Statement) {
     formatEuros(visit.cents ?? 0),
   ])).join('');
   const dated = new Date(statement.asOf).toLocaleString('fr-FR');
+  const corrections = statement.storageOverrides.length ? `
+    <h2>Corrections ponctuelles de stockage</h2>
+    <table><thead><tr><th>Date</th><th>Véhicules avant correction</th><th>Véhicules facturés</th><th>Motif</th></tr></thead>
+    <tbody>${statement.storageOverrides.map((override) => tableRow([
+      override.serviceDate, override.rawBilledVehicles, override.billedVehicles, override.reason,
+    ])).join('')}</tbody></table>` : '';
+  const entryExemptions = statement.visits.filter((visit) => visit.waivedEntryFee).length ? `
+    <h2>Exonérations ponctuelles des frais d’entrée</h2>
+    <table><thead><tr><th>Véhicule</th><th>Date d’entrée</th><th>Frais exonéré</th><th>Motif</th></tr></thead>
+    <tbody>${statement.visits.filter((visit) => visit.waivedEntryFee).map((visit) => tableRow([
+      visit.plate, visit.entryDay, formatEuros(ENTRY_FEE), visit.adjustmentReason ?? '',
+    ])).join('')}</tbody></table>` : '';
   return printableHtml(`Relevé HT ${statement.month}`, `
     <h1>Relevé mensuel HT · ${statement.month}</h1>
     <p>${PROVIDER} · Relevé du parking</p>
@@ -34,6 +47,8 @@ export function statementHtml(statement: Statement) {
     <p>${STORAGE_DAY_LABEL} ${statement.receipts} entrées effectives dans le mois.</p>
     <table><thead><tr><th>Libellé</th><th>Quantité</th><th>Prix unitaire HT</th><th>Montant HT</th></tr></thead>
     <tbody>${summary || tableRow(['Aucune prestation facturable', '—', '—', '—'])}</tbody></table>
+    ${corrections}
+    ${entryExemptions}
     <h2>Total HT · ${formatEuros(statement.total)}</h2>
     <h2>Détail des séjours</h2>
     <table><thead><tr><th>Plaque</th><th>Entrée</th><th>Sortie</th><th>Jours</th><th>Entrées</th><th>Sorties</th>
@@ -97,6 +112,22 @@ export function exportExitReport(day: string, vehicles: Vehicle[]) {
     <p>${PROVIDER} · ${escapeHtml(day)} · ${vehicles.length} véhicule(s)</p>
     <table><thead><tr><th>N° bon de chargement</th><th>Immatriculation</th><th>Marque / modèle</th>
     <th>Allée / zone</th><th>N° de clé</th></tr></thead><tbody>${rows}</tbody></table>`));
+}
+
+export function exportEntryDocument(document: EntryDocument, copy: boolean) {
+  const number = formatEntryDocumentNumber(document.number);
+  const title = `Bon d’entrée n° ${number}`;
+  const rows = document.rows.map((row) => tableRow([
+    row.plate, row.makeModel ?? '—', row.aisle ?? '—', row.keyNumber ?? '—',
+    row.entryTimeKnown === false ? `${row.enteredAt.slice(0, 10)} · Heure inconnue`
+      : new Date(row.enteredAt).toLocaleString('fr-FR'),
+  ])).join('');
+  return exportPrintable(printableHtml(title, `
+    <h1>${escapeHtml(title)}${copy ? ' · Copie' : ''}</h1>
+    <p>${escapeHtml(document.parkingName)} · ${document.kind === 'batch' ? 'Bon de lot' : 'Bon individuel'} · ${document.rows.length} véhicule(s)</p>
+    <p>Émis le ${escapeHtml(new Date(document.issuedAt).toLocaleString('fr-FR'))}${document.issuedBy ? ` par ${escapeHtml(document.issuedBy)}` : ''}</p>
+    <table><thead><tr><th>Immatriculation</th><th>Marque / modèle</th><th>Allée / zone</th><th>N° de clé</th>
+    <th>Date et heure d’entrée</th></tr></thead><tbody>${rows}</tbody></table>`));
 }
 
 export function exportLoadingRelease(document: ReleaseDocument) {

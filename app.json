@@ -3,7 +3,7 @@
     "name": "Parko",
     "slug": "parko-parking",
     "scheme": "parko",
-    "version": "1.0.0",
+    "version": "1.0.4",
     "orientation": "portrait",
     "icon": "./assets/parko-icon.png",
     "userInterfaceStyle": "light",
@@ -11,7 +11,7 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Autoriser Parko à photographier les plaques d’immatriculation.",
+          "cameraPermission": "Autoriser Parko à photographier les plaques d’immatriculation et les étiquettes de clés.",
           "photosPermission": false,
           "microphonePermission": false
         }
@@ -37,7 +37,8 @@
       "package": "com.anonymous.parkoparking"
     },
     "web": {
-      "favicon": "./public/apple-touch-icon.png"
+      "favicon": "./public/apple-touch-icon.png",
+      "output": "static"
     },
     "extra": {
       "eas": {

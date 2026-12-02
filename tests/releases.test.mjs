@@ -34,7 +34,7 @@ function localReleaseFixture() {
     transport: 'Transport', vehicles: [{ plate: 'AB123CD', makeModel: 'Modèle' }],
   };
   storage.set('@stationnement/vehicles', JSON.stringify(registry));
-  return { ...load('./loadingDocuments'), storage, registry, note };
+  return { ...load('./loadingDocuments'), ...load('./entryDocuments'), storage, registry, note };
 }
 
 test('reserves a visit once, then assigns a new number after cancellation', async () => {
@@ -71,4 +71,49 @@ test('archives overlapping older data and validates the pickup time against the 
   const pickedUp = applyLocalRelease(first, registry, Date.parse('2026-11-01T09:00:00Z'), [first]);
   assert.equal(pickedUp[0].exitAt, '2026-11-01T09:00:00.000Z');
   assert.equal(pickedUp[0].loadingNote, note.reference);
+});
+
+test('deletes an unvalidated release without reusing its number and preserves confirmed pickups', async () => {
+  const {
+    issueReleaseDocument, deleteReleaseDocument, readReleaseDocument, assertLocalVisitNotReserved,
+    applyLocalRelease, note, storage, registry,
+  } = localReleaseFixture();
+  const first = await issueReleaseDocument(note);
+  await assert.rejects(assertLocalVisitNotReserved(registry[0].id), /000001/);
+  await deleteReleaseDocument(first.number);
+  await deleteReleaseDocument(first.number);
+  assert.equal(await readReleaseDocument(first.number), undefined);
+  await assertLocalVisitNotReserved(registry[0].id);
+  assert.equal(JSON.parse(storage.get('@stationnement/vehicles'))[0].exitAt, null);
+
+  const second = await issueReleaseDocument(note);
+  assert.equal(second.number, first.number + 1);
+  const pickedUp = applyLocalRelease(second, registry, Date.parse('2026-11-01T09:00:00Z'), [second]);
+  storage.set('@stationnement/vehicles', JSON.stringify(pickedUp));
+  await assert.rejects(deleteReleaseDocument(second.number), /déjà validé/);
+  assert.ok(await readReleaseDocument(second.number));
+});
+
+test('issues one entry document per visit and preserves copies after an entry is deleted', async () => {
+  const { issueEntryDocument, listEntryDocuments, readEntryAssignments, storage, registry } = localReleaseFixture();
+  const first = registry[0];
+  const second = { ...first, id: 'visit-2', plate: 'TG2587BE' };
+  const third = { ...first, id: 'visit-3', plate: 'TG0001BG' };
+  storage.set('@stationnement/vehicles', JSON.stringify([first, second, third]));
+  const issueRace = await Promise.allSettled([
+    issueEntryDocument('first', 'individual', [first.id]),
+    issueEntryDocument('conflict', 'batch', [first.id, second.id]),
+  ]);
+  assert.equal(issueRace[0].value.number, 1);
+  assert.match(issueRace[1].reason.message, /déjà/);
+  assert.deepEqual(await issueEntryDocument('first', 'individual', [first.id]), issueRace[0].value);
+
+  const batch = await issueEntryDocument('batch', 'batch', [second.id, third.id]);
+  assert.equal(batch.number, 2);
+  await assert.rejects(issueEntryDocument('duplicate', 'individual', [third.id]), /déjà/);
+  const reentry = { ...first, id: 'visit-4' };
+  storage.set('@stationnement/vehicles', JSON.stringify([second, third, reentry]));
+  assert.deepEqual(await readEntryAssignments([reentry.id]), new Map());
+  assert.equal((await issueEntryDocument('again', 'individual', [reentry.id])).number, 3);
+  assert.equal((await listEntryDocuments(undefined, undefined, 1))[0].rows[0].visitId, first.id);
 });

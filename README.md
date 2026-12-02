@@ -44,6 +44,17 @@ Les comptes fictifs sont `agent@parko.example`, `responsable@parko.example` et `
 
 Pour ouvrir ce même registre dans un simulateur iOS ou un émulateur Android équipé d’un build de développement compatible, lance `node scripts/start-local.mjs local` et choisis `i` ou `a` dans Expo. Pour Android, utilise `http://10.0.2.2:54321` dans `.env.parko-test.local` et remets l’adresse `127.0.0.1` pour les tests Web et `test:permissions`. Le mode Supabase local accepte les adresses de boucle locale et l’adresse spéciale de l’émulateur Android. Sur un téléphone physique, utilise le mode hors ligne pour les tests d’interface.
 
+### Site de prévisualisation isolé en ligne
+
+Le projet Supabase `parko-parking-test` et le site Cloudflare Pages `parko-parking-test.pages.dev` sont isolés de la production. Le fichier `.env.parko-preview.local` contient la configuration du projet de test et le compte de démonstration; il est ignoré par Git et ne doit jamais être partagé. Pour reconstruire puis publier uniquement la prévisualisation :
+
+```bash
+npm run export:web:preview
+npm run deploy:web:preview
+```
+
+Le script refuse toute URL Supabase autre que le projet de test et le déploiement vise explicitement le projet Pages de test. Les migrations déjà créées doivent être appliquées au projet de test avec `npx supabase db push --remote ctwmoatvtiwobaobmjsl`; ne remplace pas cette référence par celle de production.
+
 Le parking de test exige le MFA pour tous ses membres. Reconnecte-toi comme agent ou responsable, clique sur **Configurer l’application d’authentification**, scanne le QR code, puis saisis le code à six chiffres. Si tu utilises le même téléphone pour les deux applications, choisis **Afficher la clé manuelle**. Le compte externe reste exclu du parking.
 
 Pour appliquer cette politique à une base locale créée avec un ancien seed, exécute la requête suivante dans **SQL Editor** du Studio local.

@@ -308,7 +308,21 @@ from public.parking_visits v;
 
 ## Programmer la sauvegarde quotidienne
 
-1. Choisis une heure après la fermeture. Pour une première mise en service, fais un passage manuel complet et mesure le temps nécessaire pour produire et restaurer le lot.
-2. Regroupe les commandes de sauvegarde et de chiffrement dans un script d’exploitation hors du dépôt. Remplace les invites par des paramètres provenant du coffre ou d’un fichier local protégé, lisible uniquement par le compte d’exploitation. Ajoute `set -euo pipefail`, évite les journaux de débogage qui dévoilent des secrets et déclenche une alerte si une archive ou la copie distante manque.
-3. Planifie le script sur une machine qui reste disponible. Avec `cron` sur un système Linux où Docker tourne, un exemple de lancement quotidien à 22 h est `0 22 * * * /chemin/vers/sauvegarder-parko.sh`. Sous WSL, un déclenchement Windows doit aussi démarrer la distribution concernée et Docker doit être joignable. Fais un essai à l’heure planifiée.
-4. Surveille la présence des deux archives du jour sur la destination. Fixe une durée de conservation selon le délai maximal de retour attendu. Rejoue régulièrement la restauration sur une cible jetable et avant toute migration qui modifie le schéma ou l’accès aux photos.
+La tâche **PARKO - Sauvegarde quotidienne** lance Ubuntu WSL tous les jours à **22 h**, selon l’heure de Windows. Elle fonctionne lorsque la session Windows du technicien est ouverte, même si le terminal Ubuntu est fermé. Elle lance Docker Desktop si nécessaire et réessaie deux fois en cas d’échec. [Planificateur de tâches Windows](https://learn.microsoft.com/fr-fr/windows/win32/taskschd/schtasks)
+
+Le script publie chaque lot réussi dans `~/parko-archives-chiffrees/<horodatage UTC>/`. Chaque dossier contient deux archives `.age` et leur fichier `.sha256`. Le journal se trouve dans `~/.config/parko-backup/sauvegarde.log`. Le script vérifie les chemins et tailles des photos et retire ses fichiers de travail temporaires en fin de traitement. La clé privée est utile uniquement au déchiffrement. [Script de sauvegarde](../scripts/backup-production.sh)
+
+### Réinstaller la tâche sur le poste de sauvegarde
+
+Dans Ubuntu, connecte le CLI Supabase avec `npx supabase login` en utilisant le compte autorisé pour le projet de production. Mets la référence exacte du projet dans `~/.config/parko-backup/project-ref` et copie le fichier contenant la clé publique `age` dans `~/.config/parko-backup/destinataire.txt`. Protège le dossier avec des permissions `700`. Utilise la distribution WSL et le compte Linux prévus dans le script de planification. [Script de planification](../scripts/schedule-production-backup.ps1)
+
+Depuis le dépôt sous Ubuntu, enregistre ou mets à jour la tâche Windows.
+
+```bash
+encoded=$(iconv -f UTF-8 -t UTF-16LE scripts/schedule-production-backup.ps1 | base64 -w 0)
+powershell.exe -NoProfile -NonInteractive -EncodedCommand "$encoded"
+```
+
+Pour lancer un contrôle à la demande, utilise **Exécuter** dans le Planificateur Windows. Vérifie que le résultat de la dernière exécution est `0`, puis ouvre le dossier du dernier lot dans Ubuntu et lance `sha256sum -c parko-*.sha256`. En cas d’échec, consulte le journal. Si la session Supabase a expiré, relance `npx supabase login` avec le compte qui exécute la tâche.
+
+Contrôle la présence des lots sur la destination, transfère régulièrement une copie vers le support hors poste de l’entreprise et fixe une durée de conservation. Rejoue la restauration sur une cible de test avant une migration qui modifie le schéma ou l’accès aux photos.

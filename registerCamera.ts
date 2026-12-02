@@ -5,18 +5,9 @@ import { recognizeText } from 'expo-ocr-kit';
 import { Platform } from 'react-native';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
+import { extractKeyNumber, extractPlate, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
 
 export const CAMERA_DRAFT_KEY = registerStorageKey('@stationnement/camera-draft');
-
-function extractPlate(text: string) {
-  const normalizedText = text
-    .toUpperCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-  const matches = normalizedText.match(/\b[A-Z]{2}[-\s]?\d{3}[-\s]?[A-Z]{2}\b|\b\d{4}[-\s]?[A-Z]{2}[-\s]?\d{2}\b/g);
-  const match = matches?.[0];
-  return match ? match.replace(/[^A-Z0-9]/g, '') : null;
-}
 
 export async function preparePhoto(asset: ImagePicker.ImagePickerAsset) {
   if (Platform.OS === 'web') {
@@ -24,7 +15,7 @@ export async function preparePhoto(asset: ImagePicker.ImagePickerAsset) {
       const image = new window.Image();
       image.src = asset.uri;
       await image.decode();
-      const scale = Math.min(1, 1024 / Math.max(image.naturalWidth, image.naturalHeight));
+      const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
@@ -56,9 +47,9 @@ export function discardTemporaryPhoto(photoUri: string | null) {
   }
 }
 
-export async function readPlateFromPhoto(photoUri: string) {
+export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind) {
   const result = await recognizeText(photoUri);
-  return extractPlate(result.text);
+  return kind === 'plate' ? extractPlate(result.text) : extractKeyNumber(result.text);
 }
 
 export async function recoverCameraDraft() {
@@ -73,6 +64,9 @@ export async function recoverCameraDraft() {
   return {
     previousPlate: typeof saved === 'string' ? saved : saved.plate,
     details: typeof saved === 'string' ? detailsForm() : detailsForm(saved.details),
+    kind: saved?.kind === 'key' ? 'key' as const : 'plate' as const,
+    attempts: saved?.attempts === 2 ? 2 : 1,
+    photos: (saved?.photos ?? {}) as EntryPhotos,
     photoUri: await preparePhoto(asset),
   };
 }

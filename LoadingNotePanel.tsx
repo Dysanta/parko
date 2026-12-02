@@ -1,13 +1,14 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportLoadingRelease } from './billingDocument';
 import type { CloudRegister, Vehicle } from './cloudRegister';
-import { cancelReleaseDocument, issueReleaseDocument, listReleaseDocuments, readReleaseDocument } from './loadingDocuments';
-import { formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
+import { cancelReleaseDocument, deleteReleaseDocument, issueReleaseDocument, listLoadingDocuments, listReleaseDocuments, readReleaseDocument, saveLoadingDocument, type SavedLoadingDocument } from './loadingDocuments';
+import { confirmationDateInput, formatReleaseNumber, indexVisitsByPlate, matchLoadingNote, parseConfirmationDateInput, releaseConfirmationDate, sameLoadingNote, type LoadingNote, type ReleaseDocument } from './loadingNote';
 import { normalizeReference, validLoadingNote } from './vehicleDetails';
 import { COLORS } from './theme';
 
@@ -22,9 +23,10 @@ const fields = [
   { key: 'pickupDate', label: 'Date d’enlèvement', max: 10 },
 ] as const;
 
-export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCancel, onClose, onConfirm, onCreate }: {
-  vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canCancel: boolean; onClose: () => void;
+export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManage, onClose, onConfirm, onUpdateConfirmationDate, onCreate }: {
+  vehicles: Vehicle[]; cloud?: CloudRegister; lookup: boolean; canConfirm: boolean; canManage: boolean; onClose: () => void;
   onConfirm: (document: ReleaseDocument) => Promise<string | undefined>;
+  onUpdateConfirmationDate: (document: ReleaseDocument, confirmedAt: string) => Promise<string>;
   onCreate: () => void;
 }) {
   const [note, setNote] = useState<LoadingDraft | null>(null);
@@ -35,7 +37,12 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   const [manual, setManual] = useState(false);
   const [search, setSearch] = useState('');
   const [numberInput, setNumberInput] = useState('');
-  const [askingCancellation, setAskingCancellation] = useState(false);
+  const [editingConfirmationDate, setEditingConfirmationDate] = useState(false);
+  const [confirmationDateValue, setConfirmationDateValue] = useState('');
+  const [savedLoadingRevision, setSavedLoadingRevision] = useState(0);
+  const [savedLoadingEditReference, setSavedLoadingEditReference] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<'cancel' | 'delete' | null>(null);
+  const [deletedNumber, setDeletedNumber] = useState<number | null>(null);
   const working = useRef(false);
   const visits = useMemo(() => new Map(vehicles.map((visit) => [visit.id, visit])), [vehicles]);
   const plates = useMemo(() => indexVisitsByPlate(vehicles), [vehicles]);
@@ -48,7 +55,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   ) : [];
   const readyDocument = document?.pickupLocation && !document.cancelledAt ? document : null;
   const confirmedAt = document && releaseConfirmationDate(document, visits);
-  const confirmationDisabled = busy || !canConfirm || !!confirmedAt || !!document?.cancelledAt || askingCancellation;
+  const confirmationDisabled = busy || !canConfirm || !!confirmedAt || !!document?.cancelledAt || !!pendingAction;
   const number = Number(numberInput.trim());
   const validNumber = /^\d{1,10}$/.test(numberInput.trim()) && number > 0 && number <= 2147483647;
 
@@ -73,7 +80,9 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     const asset = selected.assets[0];
     setNote(null);
     setDocument(null);
-    setAskingCancellation(false);
+    setSavedLoadingEditReference(null);
+    setPendingAction(null);
+    setDeletedNumber(null);
     setConflict(false);
     setManual(false);
     setSearch('');
@@ -85,6 +94,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     const imported = await reader.readLoadingNotePdf(bytes);
     const existing = await readReleaseDocument(imported.reference, cloud);
     setNote({ ...imported, announcedCount: String(imported.vehicles.length) });
+    setSavedLoadingEditReference(null);
     if (existing && !sameLoadingNote(imported, existing)) {
       setConflict(true);
       throw new Error('Un document différent existe déjà pour ce numéro de chargement.');
@@ -93,13 +103,16 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
   }
 
   function showDocument(saved: ReleaseDocument, fallbackLocation = '') {
-    setAskingCancellation(false);
+    setPendingAction(null);
+    setDeletedNumber(null);
+    setEditingConfirmationDate(false);
     setNote({
       reference: saved.reference, lot: saved.lot, transport: saved.transport,
       pickupDate: saved.pickupDate, pickupLocation: saved.pickupLocation ?? fallbackLocation,
       vehicles: saved.rows.map(({ plate, makeModel }) => ({ plate, makeModel })),
       announcedCount: String(saved.rows.length),
     });
+    setSavedLoadingEditReference(null);
     setDocument(saved);
   }
 
@@ -115,6 +128,24 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     void run(async () => {
       const date = await onConfirm(document);
       if (date) setDocument({ ...document, confirmedAt: date });
+      setEditingConfirmationDate(false);
+    });
+  }
+
+  function editConfirmationDate() {
+    if (!confirmedAt) return;
+    setConfirmationDateValue(confirmationDateInput(confirmedAt));
+    setEditingConfirmationDate(true);
+    setError(null);
+  }
+
+  function saveConfirmationDate() {
+    if (!document) return;
+    void run(async () => {
+      const date = parseConfirmationDateInput(confirmationDateValue);
+      const savedDate = await onUpdateConfirmationDate(document, date);
+      setDocument({ ...document, confirmedAt: savedDate });
+      setEditingConfirmationDate(false);
     });
   }
 
@@ -124,14 +155,25 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
       pickupDate: billingDate(Date.now()), announcedCount: '0', vehicles: [],
     });
     setDocument(null);
-    setAskingCancellation(false);
+    setPendingAction(null);
+    setDeletedNumber(null);
     setConflict(false);
     setError(null);
     setSearch('');
+    setSavedLoadingEditReference(null);
     setManual(true);
   }
 
-  async function save() {
+  function removeVehicleFromDraft(plate: string) {
+    setNote((current) => {
+      if (!current) return current;
+      const vehicles = current.vehicles.filter((vehicle) => vehicle.plate !== plate);
+      return { ...current, vehicles, announcedCount: String(vehicles.length) };
+    });
+    setError(null);
+  }
+
+  function prepareLoadingNote(requirePickupLocation: boolean) {
     if (!note || conflict) return;
     const frenchDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(note.pickupDate.trim());
     const pickupDate = frenchDate ? `${frenchDate[3]}-${frenchDate[2]}-${frenchDate[1]}` : note.pickupDate.trim();
@@ -140,8 +182,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
       pickupLocation: note.pickupLocation.trim(),
       vehicles: note.vehicles.map((vehicle) => ({ ...vehicle, makeModel: vehicle.makeModel.trim() })),
     };
-    if (!validLoadingNote(reference) || !loading.lot || !loading.transport || !loading.pickupLocation || !validBillingDate(pickupDate)) {
-      throw new Error('Renseigne le bon, le lot, l’ensemble constitué, le lieu et une date d’enlèvement valide.');
+    if (!validLoadingNote(reference) || !loading.lot || !loading.transport ||
+      (requirePickupLocation && !loading.pickupLocation) || !validBillingDate(pickupDate)) {
+      throw new Error(requirePickupLocation
+        ? 'Renseigne le bon, le lot, l’ensemble constitué, le lieu et une date d’enlèvement valide.'
+        : 'Renseigne le numéro du bon, le lot, l’ensemble constitué et une date d’enlèvement valide.');
     }
     const count = loading.vehicles.length;
     if (count < 1 || count > 200) {
@@ -153,6 +198,24 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     if (loading.vehicles.some((vehicle) => !vehicle.makeModel)) {
       throw new Error('Renseigne la marque ou le modèle de chaque véhicule.');
     }
+    return loading;
+  }
+
+  async function saveLoading() {
+    const loading = prepareLoadingNote(false);
+    if (!loading) return;
+    await saveLoadingDocument(loading, cloud);
+    setSavedLoadingRevision((value) => value + 1);
+    setNote(null);
+    setDocument(null);
+    setSavedLoadingEditReference(null);
+    setManual(false);
+    setSearch('');
+  }
+
+  async function createExitDocument() {
+    const loading = prepareLoadingNote(true);
+    if (!loading) return;
     const previous = document ?? await readReleaseDocument(reference, cloud);
     if (previous && !sameLoadingNote(loading, previous)) {
       throw new Error('Un document différent existe déjà pour ce numéro de chargement.');
@@ -161,12 +224,19 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
     if (!previous && unmatched) {
       throw new Error(`${unmatched.vehicle.plate} · ${unmatched.error}`);
     }
+    if (!previous) await saveLoadingDocument(loading, cloud);
+    if (!previous) setSavedLoadingRevision((value) => value + 1);
     const saved = previous?.pickupLocation ? previous : await issueReleaseDocument(loading, cloud);
     showDocument(saved, loading.pickupLocation);
+    setSavedLoadingEditReference(null);
+    setSavedLoadingRevision((value) => value + 1);
   }
 
   return (
     <Panel title={lookup ? 'Bon de sortie' : 'Bon de chargement'} onClose={() => { if (!working.current) onClose(); }}>
+      {deletedNumber !== null && (
+        <Text style={styles.detail} accessibilityLiveRegion="polite">Bon n° {formatReleaseNumber(deletedNumber)} supprimé.</Text>
+      )}
       {lookup ? (
         document ? (
           <Choice label="Retour aux bons" disabled={busy} onPress={() => {
@@ -174,6 +244,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
             setNote(null);
             setNumberInput('');
             setError(null);
+            setPendingAction(null);
           }} />
         ) : <>
           <Choice label="Créer un bon de sortie" disabled={busy || !canConfirm} onPress={onCreate} selected />
@@ -193,6 +264,20 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
           <Choice label={busy ? 'Traitement en cours…' : 'Importer le bon de chargement PDF'}
             onPress={() => void run(load)} disabled={busy} selected />
           <Choice label="Saisir un bon manuellement" onPress={startManual} disabled={busy} />
+          <SavedLoadingDocuments cloud={cloud} disabled={busy} refresh={savedLoadingRevision}
+            onOpen={(saved) => void run(async () => {
+              const savedRelease = saved.exitDocumentNumber === null ? undefined
+                : await readReleaseDocument(saved.exitDocumentNumber, cloud);
+              if (saved.exitDocumentNumber !== null && !savedRelease) {
+                throw new Error('Ce bon de chargement est déjà associé à un bon de sortie. Il ne peut plus être modifié.');
+              }
+              setNote({ ...saved.document, announcedCount: String(saved.document.vehicles.length) });
+              setDocument(savedRelease ?? null);
+              setSavedLoadingEditReference(saved.exitDocumentNumber === null ? saved.document.reference : null);
+              setManual(saved.exitDocumentNumber === null);
+              setSearch('');
+              setPendingAction(null);
+            })} />
         </>
       )}
       {document && (
@@ -207,28 +292,65 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
             label={`Bon de sortie n° ${formatReleaseNumber(document.number)}`}
             accessibilityLabel={`Valider l’enlèvement du bon de sortie n° ${formatReleaseNumber(document.number)}`}
             checked={!!confirmedAt} disabled={confirmationDisabled} onPress={confirm} />
-          <Text style={styles.detail}>{confirmedAt
-            ? `Enlèvement validé le ${new Date(confirmedAt).toLocaleString('fr-FR')}`
-            : `Coche la case à l’enlèvement des ${document.rows.length} véhicule(s) du bon.`}</Text>
-            {canCancel && !confirmedAt && (askingCancellation ? (
-              <>
-                <Text style={styles.detail}>Les véhicules resteront présents et pourront être ajoutés à un nouveau bon.</Text>
-                <Choice label="Confirmer l’annulation du bon" disabled={busy || !canConfirm}
-                  onPress={() => void run(async () => showDocument(await cancelReleaseDocument(document, cloud)))} />
-                <Choice label="Garder le bon" disabled={busy} onPress={() => setAskingCancellation(false)} />
-              </>
-            ) : <Choice label="Annuler ce bon" disabled={busy || !canConfirm} onPress={() => setAskingCancellation(true)} />)}
+          {confirmedAt ? <>
+            <Text style={styles.detail}>Enlèvement validé le {new Date(confirmedAt).toLocaleString('fr-FR')}</Text>
+            {canManage && !editingConfirmationDate && (
+              <Choice label="Modifier la date de l’enlèvement validé" disabled={busy} onPress={editConfirmationDate} />
+            )}
+            {canManage && editingConfirmationDate && <>
+              <Text style={styles.detail}>
+                Cette correction mettra à jour la sortie des véhicules, les rapports et le calcul du stockage. Elle sera inscrite au journal d’audit.
+              </Text>
+              <TextInput accessibilityLabel="Nouvelle date et heure d’enlèvement validé"
+                value={confirmationDateValue} editable={!busy} maxLength={19}
+                placeholder="AAAA-MM-JJ HH:MM:SS" onChangeText={setConfirmationDateValue} style={styles.input} />
+              <Choice label="Enregistrer la nouvelle date" selected disabled={busy} onPress={saveConfirmationDate} />
+              <Choice label="Annuler la modification" disabled={busy} onPress={() => setEditingConfirmationDate(false)} />
+            </>}
+          </> : <Text style={styles.detail}>
+            Coche la case à l’enlèvement des {document.rows.length} véhicule(s) du bon.
+          </Text>}
           </>}
+          {canManage && !confirmedAt && !document.confirmedAt && (pendingAction ? <>
+            <Text style={styles.detail}>{pendingAction === 'delete'
+              ? `Supprimer définitivement le bon n° ${formatReleaseNumber(document.number)} ? Les véhicules resteront dans le registre et les réservations seront libérées.`
+              : 'Les véhicules resteront présents et pourront être ajoutés à un nouveau bon.'}</Text>
+            <Choice destructive label={pendingAction === 'delete' ? 'Confirmer la suppression du bon' : 'Confirmer l’annulation du bon'}
+              disabled={busy} onPress={() => void run(async () => {
+                if (pendingAction === 'cancel') {
+                  showDocument(await cancelReleaseDocument(document, cloud));
+                  return;
+                }
+                await deleteReleaseDocument(document.number, cloud);
+                setDeletedNumber(document.number);
+                setDocument(null);
+                setNote(null);
+                setNumberInput('');
+                setPendingAction(null);
+              })} />
+            <Choice label="Garder le bon" disabled={busy} onPress={() => {
+              setPendingAction(null);
+              setError(null);
+            }} />
+          </> : <>
+            {!document.cancelledAt && <Choice label="Annuler ce bon" disabled={busy} onPress={() => setPendingAction('cancel')} />}
+            <Choice label="Supprimer ce bon" destructive disabled={busy} onPress={() => setPendingAction('delete')} />
+          </>)}
         </View>
       )}
-      {error && (document || (!lookup && !note)) ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {note && (
         <>
+          {savedLoadingEditReference && (
+            <Text style={styles.detail}>
+              Modification d’un bon enregistré. Son numéro reste inchangé ; ses informations et véhicules peuvent être ajustés tant qu’aucun bon de sortie n’est créé.
+            </Text>
+          )}
           {fields.filter(({ key }) => !manual || !!document || key !== 'announcedCount').map(({ key, label, max }) => (
             <View key={key} style={styles.field}>
               <Text style={styles.heading}>{label}</Text>
               <TextInput accessibilityLabel={label} value={key === 'pickupLocation' ? document?.pickupLocation ?? note[key] : note[key]}
-                editable={!busy && !conflict && (!document || (key === 'pickupLocation' && !document.pickupLocation && !document.cancelledAt))}
+                editable={!busy && !conflict && (key === 'reference' && savedLoadingEditReference !== null ? false
+                  : !document || (key === 'pickupLocation' && !document.pickupLocation && !document.cancelledAt))}
                 maxLength={max} keyboardType={key === 'announcedCount' ? 'number-pad' : 'default'}
                 placeholder={key === 'pickupDate' ? 'AAAA-MM-JJ ou JJ/MM/AAAA' : undefined}
                 onChangeText={(value) => setNote({ ...note, [key]: value })} style={styles.input} />
@@ -260,12 +382,17 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
           {!document && !manual && Number(note.announcedCount) !== note.vehicles.length && (
             <Text style={styles.error}>Le nombre à transporter diffère du nombre de véhicules du bon.</Text>
           )}
+          {!document && matches.some(({ removable }) => removable) && (
+            <Text style={styles.detail}>
+              Retirer un véhicule l’enlève uniquement du bon en préparation. Sa fiche reste dans le registre et le nombre à transporter est ajusté.
+            </Text>
+          )}
           {document ? document.rows.map((row) => (
             <View key={row.plate} style={styles.row}>
               <Text style={styles.heading}>{row.plate} · {row.makeModel}</Text>
               <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text>
             </View>
-          )) : matches.map(({ vehicle, row, error: issue }) => (
+          )) : matches.map(({ vehicle, row, error: issue, removable }) => (
             <View key={vehicle.plate} style={styles.row}>
               <Text style={styles.heading}>{vehicle.plate} · {vehicle.makeModel}</Text>
               {manual && (
@@ -275,8 +402,11 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
                     vehicles: note.vehicles.map((item) => item.plate === vehicle.plate ? { ...item, makeModel } : item),
                   })} />
               )}
-              {row ? <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text>
-                : <Text style={styles.error}>{issue}</Text>}
+              {row ? <Text style={styles.detail}>Allée {row.aisle} · Clé {row.keyNumber}</Text> : <>
+                <Text style={styles.error}>{issue}</Text>
+                {removable && <Choice label={`Retirer ${vehicle.plate} du bon`} disabled={busy}
+                  onPress={() => removeVehicleFromDraft(vehicle.plate)} />}
+              </>}
             </View>
           ))}
           {readyDocument ? (
@@ -284,14 +414,16 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canCance
               disabled={busy} selected onPress={() => void run(() => exportLoadingRelease(readyDocument))} />
           ) : !document?.cancelledAt && (
             <>
-              {error && !document ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-              <Choice label={document ? 'Compléter le lieu d’enlèvement' : 'Enregistrer le bon de sortie'}
+              {!document && <Choice label={savedLoadingEditReference ? 'Enregistrer les modifications' : 'Enregistrer le bon de chargement'} disabled={busy || !canConfirm || conflict}
+                onPress={() => void run(saveLoading)} />}
+              <Choice label={document ? 'Compléter le lieu d’enlèvement' : 'Créer le bon de sortie'}
                 disabled={busy || !canConfirm || conflict || (!document && !note.vehicles.length)}
-                selected onPress={() => void run(save)} />
+                selected onPress={() => void run(createExitDocument)} />
             </>
           )}
         </>
       )}
+      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     </Panel>
   );
 }
@@ -350,6 +482,53 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
   );
 }
 
+function SavedLoadingDocuments({ cloud, disabled, refresh, onOpen }: {
+  cloud?: CloudRegister; disabled: boolean; refresh: number; onOpen: (document: SavedLoadingDocument) => void;
+}) {
+  const [documents, setDocuments] = useState<SavedLoadingDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(undefined);
+    void listLoadingDocuments(cloud).then((saved) => {
+      if (active) setDocuments(saved);
+    }).catch((problem: unknown) => {
+      if (active) setError(problem instanceof Error ? problem.message : 'Impossible de charger les bons de chargement.');
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [cloud, refresh, attempt]);
+
+  return (
+    <>
+      <Text style={styles.heading}>Bons de chargement enregistrés</Text>
+      {documents.map((saved) => (
+        <Choice key={saved.document.reference}
+          label={`${saved.document.reference} · ${saved.document.lot}\n${saved.document.vehicles.length} véhicule(s) · ${saved.exitDocumentNumber === null
+            ? 'Bon de sortie à créer' : `Bon de sortie n° ${formatReleaseNumber(saved.exitDocumentNumber)} généré`}`}
+          disabled={disabled} onPress={() => onOpen(saved)} />
+      ))}
+      {loading ? <Text style={styles.detail}>Chargement des bons de chargement…</Text> : null}
+      {error ? (
+        <>
+          <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+          <Choice label="Réessayer" disabled={disabled || loading} onPress={() => {
+            setError(undefined);
+            setAttempt((value) => value + 1);
+          }} />
+        </>
+      ) : !loading && documents.length === 0 ? (
+        <Text style={styles.detail}>Aucun bon de chargement enregistré.</Text>
+      ) : null}
+    </>
+  );
+}
+
 function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress }: {
   label: string; accessibilityLabel?: string; checked: boolean; disabled: boolean; onPress: () => void;
 }) {
@@ -357,7 +536,6 @@ function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress
     <Pressable accessibilityRole="checkbox" accessibilityLabel={accessibilityLabel ?? label}
       aria-checked={checked} aria-disabled={disabled} disabled={disabled} style={styles.confirm} onPress={onPress}
       onKeyDown={Platform.OS === 'web' ? (event) => {
-        // React Native Web only handles Enter for the checkbox role.
         if (disabled || !('key' in event) || event.key !== ' ') return;
         event.preventDefault();
         if (!('repeat' in event) || !event.repeat) onPress();
@@ -371,14 +549,31 @@ function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress
 }
 
 const styles = StyleSheet.create({
-  heading: { color: COLORS.ink, fontWeight: '800' },
-  detail: { color: COLORS.muted },
-  field: { gap: 4 },
-  input: { color: COLORS.ink, backgroundColor: COLORS.white, padding: 11, borderRadius: 9, borderWidth: 1, borderColor: COLORS.border },
-  row: { padding: 10, gap: 3, backgroundColor: COLORS.white, borderRadius: 9 },
-  confirm: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
-  checkbox: { alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 5, borderWidth: 2, borderColor: COLORS.ink },
-  checked: { backgroundColor: COLORS.orange },
+  heading: { color: COLORS.ink, fontWeight: '800', fontSize: 13 },
+  detail: { color: COLORS.muted, fontSize: 12, lineHeight: 17 },
+  field: { gap: 6 },
+  input: {
+    minHeight: 46,
+    color: COLORS.ink,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    fontSize: 14,
+  },
+  row: {
+    padding: 14,
+    gap: 8,
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  confirm: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
+  checkbox: { alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: COLORS.ink },
+  checked: { backgroundColor: COLORS.orange, borderColor: COLORS.orange },
   checkmark: { color: COLORS.ink, fontWeight: '800' },
-  error: { color: COLORS.error },
+  error: { color: COLORS.error, fontWeight: '700' },
 });

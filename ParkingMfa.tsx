@@ -1,5 +1,6 @@
+import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { encode } from 'js-base64';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -61,7 +62,6 @@ export function ParkingMfa({ auth, onVerified }: { auth: SupabaseClient['auth'];
       const { data, error: issue } = await auth.mfa.enroll({ factorType: 'totp', issuer: 'PARKO' });
       if (issue) throw issue;
       const { qr_code: qrCode, secret } = data.totp;
-      // The native image loader expects a Base64 data URI.
       const qrUri = qrCode?.startsWith(svgDataPrefix)
         ? `data:image/svg+xml;base64,${encode(qrCode.slice(svgDataPrefix.length))}`
         : null;
@@ -90,7 +90,7 @@ export function ParkingMfa({ auth, onVerified }: { auth: SupabaseClient['auth'];
             <>
               {enrollment.qrUri && (
                 <>
-                  <Text>Scanne ce QR code avec ton application d’authentification.</Text>
+                  <Text style={styles.helper}>Scanne ce QR code avec ton application d’authentification.</Text>
                   <Image source={{ uri: enrollment.qrUri }} accessibilityLabel="QR code de configuration du MFA"
                     accessible cachePolicy="none" contentFit="contain" style={styles.qrCode}
                     onError={() => setEnrollment((current) => current && { ...current, qrUri: null })} />
@@ -100,28 +100,60 @@ export function ParkingMfa({ auth, onVerified }: { auth: SupabaseClient['auth'];
               )}
               {(showSecret || !enrollment.qrUri) && (
                 <>
-                  <Text>Pour configurer le compte manuellement, ajoute cette clé dans ton application d’authentification et choisis un code basé sur le temps.</Text>
+                  <Text style={styles.helper}>Pour configurer le compte manuellement, ajoute cette clé dans ton application d’authentification et choisis un code basé sur le temps.</Text>
                   <Text selectable style={styles.secret}>{enrollment.secret}</Text>
                 </>
               )}
-              <Text>Saisis le code à six chiffres affiché dans ton application.</Text>
+              <Text style={styles.helper}>Saisis le code à six chiffres affiché dans ton application.</Text>
             </>
-          ) : <Text>Saisis le code à six chiffres de ton application d’authentification.</Text>}
+          ) : <Text style={styles.helper}>Saisis le code à six chiffres de ton application d’authentification.</Text>}
           <TextInput accessibilityLabel="Code de vérification" inputMode="numeric" maxLength={6}
+            placeholder="000000" placeholderTextColor={COLORS.muted}
             value={code} onChangeText={setCode} onSubmitEditing={verify} editable={!busy} style={styles.input} />
           <Choice label="Vérifier le code" onPress={verify} disabled={busy || !/^\d{6}$/.test(code)} selected />
         </>
       ) : <Choice label="Configurer l’application d’authentification" disabled={busy || !loaded} onPress={enroll} selected />}
-      <Text>Si tu perds ton appareil, contacte un administrateur du projet pour vérifier ton identité et rétablir l’accès.</Text>
+      <Text style={styles.note}>Si tu perds ton appareil, contacte un administrateur du projet pour vérifier ton identité et rétablir l’accès.</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  form: { gap: 10 },
+  form: { gap: 12 },
   title: { color: COLORS.ink, fontSize: 20, fontWeight: '800' },
-  error: { color: COLORS.error },
-  qrCode: { width: 208, height: 208, alignSelf: 'center', backgroundColor: COLORS.white },
-  secret: { backgroundColor: COLORS.orangeTint, color: COLORS.ink, padding: 10 },
-  input: { borderColor: COLORS.border, borderWidth: 1, color: COLORS.ink, padding: 10, borderRadius: 8 },
+  helper: { color: COLORS.muted, fontSize: 13, lineHeight: 18 },
+  note: { color: COLORS.muted, fontSize: 12, lineHeight: 17 },
+  error: { color: COLORS.error, fontWeight: '700' },
+  qrCode: {
+    width: 208,
+    height: 208,
+    alignSelf: 'center',
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  secret: {
+    backgroundColor: COLORS.orangeTint,
+    borderColor: COLORS.orange,
+    borderWidth: 1,
+    borderRadius: 12,
+    color: COLORS.ink,
+    padding: 12,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  input: {
+    minHeight: 48,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: 3,
+  },
 });

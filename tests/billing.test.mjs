@@ -93,7 +93,7 @@ test('stays still present contribute only through the calculation date', () => {
 test('applies the monthly band to all storage and keeps the movement fees at each boundary', () => {
   const asOf = Date.parse('2026-11-03T00:00');
   const closed = { entryAt: '2026-11-01T10:00:00', exitAt: '2026-11-01T10:10:00' };
-  for (const [entries, rate] of [[1, 199], [100, 199], [101, 170], [200, 170], [201, null]]) {
+  for (const [entries, rate] of [[1, 199], [100, 199], [101, 170], [200, 170], [201, 170], [250, 170]]) {
     const visits = Array.from({ length: entries }, (_, index) => ({ ...closed, plate: `AA${index}` }));
     const statement = calculateStatement(visits, '2026-11', asOf);
     assert.equal(statement.receipts, entries);

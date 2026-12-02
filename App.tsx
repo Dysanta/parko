@@ -1,33 +1,39 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
+import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
   AppState,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
   Share,
   StyleSheet,
   Text,
-  TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   cloudConfig,
+  deleteCloudEntry,
+  entryPhotoPath,
   readCloudAccess,
   readCloudBilling,
   readCloudRegister,
+  readCloudStorageOverrides,
+  readCloudVisitBillingOverrides,
   registerCloudEntry,
+  removeCloudEntryPhoto,
   saveCloudService,
   saveCloudVisitDetails,
   type CloudRegister,
@@ -35,20 +41,26 @@ import {
   type PhotoCache,
   type Vehicle,
 } from './cloudRegister';
-import { billingDate } from './billing';
+import { billingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { Choice, StatementPanel, VisitBillingPanel, type BillingAction } from './BillingPanels';
 import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './VehiclePanels';
-import { assertAvailableKey, DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
+import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
-import { applyLocalRelease, assertLocalVisitNotReserved, confirmCloudRelease, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
+import { applyLocalRelease, assertLocalVisitNotReserved, changeReleaseConfirmationDate, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
 import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
-import type { ReleaseDocument } from './loadingNote';
+import { formatReleaseNumber, type ReleaseDocument } from './loadingNote';
 import { COLORS } from './theme';
 import { KeyboardViewport } from './KeyboardViewport';
+import { KeyboardDialog } from './KeyboardDialog';
 import { ParkingMfa } from './ParkingMfa';
+import { ProfileButton, ProfilePanel, readParkingProfile, type ParkingProfile } from './ParkingProfile';
+import { DeletionAuditPanel } from './DeletionAuditPanel';
 import { registerMode } from './registerEnvironment';
-import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readPlateFromPhoto, recoverCameraDraft } from './registerCamera';
+import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
+import type { EntryPhoto, EntryPhotoKind, EntryPhotos } from './entryOcr';
+import { ActivityTextInput as TextInput, SessionActivity, useIdleSession } from './sessionActivity';
+import { EntryDocumentPanel } from './EntryDocumentPanel';
 
 type VehicleFilter = 'active' | 'history';
 const WORKSPACE_TABS = [
@@ -58,6 +70,9 @@ const WORKSPACE_TABS = [
 ] as const;
 
 const parkLogo = require('./Logo_ParkLine.png');
+const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+const version = (isExpoGo ? null : nativeApplicationVersion) ?? Constants.expoConfig?.version;
+const buildVersion = isExpoGo ? null : nativeBuildVersion;
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Une erreur inconnue est survenue.';
@@ -89,6 +104,38 @@ function formatDateTime(value: string, timeKnown = true) {
   }
   const day = date.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
   return `${day} · ${date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function formatEntryDateInput(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatEntryTimeInput(date: Date) {
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+function parseEntryDateTime(dateText: string, timeText: string) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText.trim());
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(timeText.trim());
+  if (!dateMatch || !timeMatch) return null;
+
+  const [, yearText, monthText, dayText] = dateMatch;
+  const [, hourText, minuteText] = timeMatch;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const date = new Date(year, month - 1, day, hour, minute);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day || hour > 23 || minute > 59) {
+    return null;
+  }
+  return date;
 }
 
 function formatDuration(startAt: string, endAt: string) {
@@ -123,6 +170,12 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { auth } = cloud.client;
+  const expireSession = useCallback(() => {
+    setSession(null);
+    setError('Session fermée après une heure d’inactivité. Reconnecte-toi pour continuer.');
+    void auth.signOut({ scope: 'local' }).catch(() => {});
+  }, [auth]);
+  const idle = useIdleSession(session, cloud.parkingId, expireSession);
 
   useEffect(() => {
     const { data: { subscription } } = auth.onAuthStateChange((_event, nextSession) => {
@@ -167,58 +220,75 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
     }
   }
 
-  if (session) {
-    return <AuthenticatedParking key={session.user.id} cloud={cloud} onSignOut={() => void signOut()} />;
+  if (session && idle.ready) {
+    return <SessionActivity.Provider value={idle.recordActivity}>
+      <AuthenticatedParking key={session.user.id} user={session.user} cloud={cloud} onSignOut={() => void signOut()} />
+    </SessionActivity.Provider>;
   }
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <KeyboardViewport style={styles.screen}>
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
-          <ParkBrand large />
-          {session === undefined ? <ActivityIndicator color={COLORS.ink} /> : (
-            <>
-              <Text style={styles.modalTitle}>Connexion agent</Text>
-              <TextInput
-                accessibilityLabel="Adresse e-mail"
-                autoCapitalize="none"
-                autoComplete="email"
-                keyboardType="email-address"
-                onChangeText={setEmail}
-                placeholder="Adresse e-mail"
-                placeholderTextColor={COLORS.muted}
-                style={styles.plateResult}
-                value={email}
-              />
-              <TextInput
-                accessibilityLabel="Mot de passe"
-                autoComplete="current-password"
-                onChangeText={setPassword}
-                onSubmitEditing={() => void signIn()}
-                placeholder="Mot de passe"
-                placeholderTextColor={COLORS.muted}
-                secureTextEntry
-                style={styles.plateResult}
-                value={password}
-              />
-              {error && <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>}
-              <Pressable
-                accessibilityRole="button"
-                disabled={busy || !email.trim() || !password}
-                onPress={() => void signIn()}
-                style={[styles.submitButton, (busy || !email.trim() || !password) && styles.pressed]}
-              >
-                <Text style={styles.submitButtonText}>{busy ? 'Connexion…' : 'Se connecter'}</Text>
-              </Pressable>
-            </>
-          )}
+          <View style={styles.authCard}>
+            <ParkBrand large />
+            {session !== null ? <ActivityIndicator color={COLORS.ink} /> : (
+              <>
+                <Text style={styles.modalTitle}>Connexion agent</Text>
+                <Text style={styles.modalSubtitle}>Accès sécurisé à l’espace Parko</Text>
+                {Platform.OS === 'web' && (
+                  <Text style={styles.modalSubtitle}>
+                    Pour protéger ce navigateur, la session n’est pas mémorisée. Une reconnexion sera nécessaire après rechargement.
+                  </Text>
+                )}
+                <Text style={styles.inputLabel}>ADRESSE E-MAIL</Text>
+                <TextInput
+                  accessibilityLabel="Adresse e-mail"
+                  autoCapitalize="none"
+                  autoComplete="email"
+                  keyboardType="email-address"
+                  onChangeText={setEmail}
+                  placeholder="Adresse e-mail"
+                  placeholderTextColor={COLORS.muted}
+                  style={styles.plateResult}
+                  value={email}
+                />
+                <Text style={styles.inputLabel}>MOT DE PASSE</Text>
+                <TextInput
+                  accessibilityLabel="Mot de passe"
+                  autoComplete="current-password"
+                  onChangeText={setPassword}
+                  onSubmitEditing={() => void signIn()}
+                  placeholder="Mot de passe"
+                  placeholderTextColor={COLORS.muted}
+                  secureTextEntry
+                  style={styles.plateResult}
+                  value={password}
+                />
+                {error && <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy || !email.trim() || !password}
+                  onPress={() => void signIn()}
+                  style={({ pressed }) => [
+                    styles.submitButton,
+                    (pressed || busy || !email.trim() || !password) && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.submitButtonText}>{busy ? 'Connexion…' : 'Se connecter'}</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
         </ScrollView>
       </KeyboardViewport>
     </SafeAreaView>
   );
 }
 
-function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSignOut: () => void }) {
+function AuthenticatedParking({ cloud, user, onSignOut }: {
+  cloud: CloudRegister; user: Session['user']; onSignOut: () => void;
+}) {
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState<{ access: ParkingAccess; needsMfa: boolean }>();
   const [error, setError] = useState('');
@@ -246,7 +316,7 @@ function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSi
   }, [cloud, revision]);
 
   if (status && !status.needsMfa) {
-    return <ParkingScreen cloud={cloud} role={status.access.role} onSignOut={onSignOut} />;
+    return <ParkingScreen cloud={cloud} profile={readParkingProfile(user, status.access.role)} onSignOut={onSignOut} />;
   }
 
   return (
@@ -254,37 +324,50 @@ function AuthenticatedParking({ cloud, onSignOut }: { cloud: CloudRegister; onSi
       <StatusBar style="dark" />
       <KeyboardViewport style={styles.screen}>
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
-          <ParkBrand large />
-          {status?.needsMfa ? <ParkingMfa auth={cloud.client.auth} onVerified={refresh} /> : error ? (
-            <>
-              <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>
-              <Choice label="Réessayer" onPress={refresh} />
-            </>
-          ) : <ActivityIndicator accessibilityLabel="Vérification des droits" color={COLORS.ink} />}
-          <Choice label="Se déconnecter" onPress={onSignOut} />
+          <View style={styles.authCard}>
+            <ParkBrand large />
+            {status?.needsMfa ? <ParkingMfa auth={cloud.client.auth} onVerified={refresh} /> : error ? (
+              <>
+                <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>
+                <Choice label="Réessayer" onPress={refresh} />
+              </>
+            ) : <ActivityIndicator accessibilityLabel="Vérification des droits" color={COLORS.ink} />}
+            <Choice label="Se déconnecter" onPress={onSignOut} />
+          </View>
         </ScrollView>
       </KeyboardViewport>
     </SafeAreaView>
   );
 }
 
-function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
-  cloud?: CloudRegister; role?: ParkingAccess['role']; onSignOut?: () => void;
+function ParkingScreen({ cloud, profile, onSignOut }: {
+  cloud?: CloudRegister; profile?: ParkingProfile; onSignOut?: () => void;
 }) {
-  const canManage = role === 'responsable';
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
+  const canManage = !cloud || profile?.role === 'responsable';
+  const [showProfile, setShowProfile] = useState(false);
+  const [showDeletionAudit, setShowDeletionAudit] = useState(false);
   const { tab } = useLocalSearchParams<{ tab?: string }>();
   const selectedTab = tab === 'vehicles' || (canManage && tab === 'finance') ? tab : 'parking';
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [filter, setFilter] = useState<VehicleFilter>('active');
   const [search, setSearch] = useState('');
+  const [bonFilterSearch, setBonFilterSearch] = useState('');
+  const [bonFilter, setBonFilter] = useState<{ visitIds: string[]; references: string[]; label: string } | null>(null);
+  const [isFilteringByBon, setIsFilteringByBon] = useState(false);
+  const [bonFilterError, setBonFilterError] = useState('');
   const [capacity, setCapacity] = useState(DEFAULT_CAPACITY);
   const [entryDetails, setEntryDetails] = useState(() => detailsForm());
   const [detailVisitId, setDetailVisitId] = useState<string | null>(null);
   const [showExitReport, setShowExitReport] = useState(false);
+  const [showEntryDocuments, setShowEntryDocuments] = useState(false);
   const [documentPanel, setDocumentPanel] = useState<'loading' | 'release' | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
+  const [storageOverrides, setStorageOverrides] = useState<DailyStorageOverride[]>([]);
+  const [visitBillingOverrides, setVisitBillingOverrides] = useState<VisitBillingOverride[]>([]);
   const [showStatement, setShowStatement] = useState(false);
   const [billingVisitId, setBillingVisitId] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -292,10 +375,12 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const [isExporting, setIsExporting] = useState(false);
   const [isAddingVehicle, setIsAddingVehicle] = useState(false);
   const [plate, setPlate] = useState('');
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle');
+  const [manualEntryDate, setManualEntryDate] = useState(false);
+  const [entryDateText, setEntryDateText] = useState('');
+  const [entryTimeText, setEntryTimeText] = useState('');
+  const [entryPhotos, setEntryPhotos] = useState<EntryPhotos>({});
+  const [takingKind, setTakingKind] = useState<EntryPhotoKind | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isTakingPhoto, setIsTakingPhoto] = useState(false);
   const [isRecoveringCamera, setIsRecoveringCamera] = useState(Platform.OS === 'android');
   const [now, setNow] = useState(Date.now);
   const storedVehiclesRef = useRef<Vehicle[] | null>(null);
@@ -305,6 +390,8 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const savingEntry = useRef(false);
   const entryRequest = useRef<{ fingerprint: string; id: string; entryAt: string } | null>(null);
   const takingPhoto = useRef(false);
+  const plateInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const keyInput = useRef<ComponentRef<typeof TextInput>>(null);
   const cameraRecovery = useRef<ReturnType<typeof recoverCameraDraft> | null>(null);
 
   useEffect(() => {
@@ -343,9 +430,15 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
     async function refresh() {
       try {
-        const [loaded, billing] = await Promise.all([
+        const [loaded, billing, overrides, visitOverrides] = await Promise.all([
           readCloudRegister(cloudRegister, cache, controller.signal),
           readCloudBilling(cloudRegister, controller.signal)
+            .then((data) => ({ data, error: null }))
+            .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
+          readCloudStorageOverrides(cloudRegister, controller.signal)
+            .then((data) => ({ data, error: null }))
+            .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
+          readCloudVisitBillingOverrides(cloudRegister, controller.signal)
             .then((data) => ({ data, error: null }))
             .catch((problem: unknown) => ({ data: null, error: getErrorMessage(problem) })),
         ]);
@@ -353,7 +446,9 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         setVehicles(loaded.vehicles.map((vehicle) => ({ ...vehicle, billing: billing.data?.get(vehicle.id) })));
         setCapacity(loaded.dedicatedCapacity);
         setNow(Date.now());
-        setBillingError(billing.error);
+        setStorageOverrides(overrides.data ?? []);
+        setVisitBillingOverrides(visitOverrides.data ?? []);
+        setBillingError(billing.error ?? overrides.error ?? visitOverrides.error);
         setLoadError(null);
       } catch (problem) {
         if (controller.signal.aborted) return;
@@ -381,12 +476,15 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     void cameraRecovery.current
       .then(async (draft) => {
         if (!isMounted || !draft) return;
-        const detected = await readPlateFromPhoto(draft.photoUri).catch(() => null);
+        const detected = await readEntryPhoto(draft.photoUri, draft.kind).catch(() => null);
         if (!isMounted) return;
-        setPlate(draft.previousPlate || detected || '');
-        setEntryDetails(draft.details);
-        setPhotoUri(draft.photoUri);
-        setOcrStatus(detected ? 'success' : 'error');
+        const previous = draft.photos[draft.kind]?.uri;
+        if (previous !== draft.photoUri) discardTemporaryPhoto(previous ?? null);
+        setPlate(draft.kind === 'plate' && detected ? detected : draft.previousPlate || '');
+        setEntryDetails(draft.kind === 'key' && detected ? { ...draft.details, keyNumber: detected } : draft.details);
+        setEntryPhotos({ ...draft.photos, [draft.kind]: {
+          uri: draft.photoUri, attempts: draft.attempts, status: detected ? 'success' : 'unreadable',
+        } });
         setIsAddingVehicle(true);
       })
       .catch((error: unknown) => {
@@ -421,15 +519,20 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   );
   const referenceSearch = normalizeReference(search);
   const plateSearch = normalizePlate(search);
-  const visibleVehicles = (filter === 'active' ? activeVehicles : historyVehicles).filter((vehicle) =>
+  const bonVisitIds = bonFilter ? new Set(bonFilter.visitIds) : null;
+  const bonReferences = bonFilter ? new Set(bonFilter.references) : null;
+  const vehiclesForFilter = bonFilter ? vehicles.filter((vehicle) =>
+    bonVisitIds?.has(vehicle.id) || bonReferences?.has(normalizeReference(vehicle.loadingNote ?? '')),
+  ) : filter === 'active' ? activeVehicles : historyVehicles;
+  const visibleVehicles = vehiclesForFilter.filter((vehicle) =>
     !referenceSearch || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
     (vehicle.keyNumber ?? '').includes(referenceSearch),
   );
   const canEdit = !isLoading && !isRecoveringCamera && loadError === null;
   const billingVisit = vehicles.find((vehicle) => vehicle.id === billingVisitId);
-  const detailVisit = activeVehicles.find((vehicle) => vehicle.id === detailVisitId);
+  const detailVisit = vehicles.find((vehicle) => vehicle.id === detailVisitId);
   const billingUnavailable = loadError ?? billingError ?? (isLoading ? 'Chargement du registre…' : null);
-  const isEntryBusy = isSaving || isTakingPhoto;
+  const isEntryBusy = isSaving || takingKind !== null;
   const normalizedPlate = normalizePlate(plate);
   const isValidPlate = /^[\p{L}\p{N}]{1,32}$/u.test(normalizedPlate);
   const validEntryDetails = validParkingPosition(entryDetails.keyNumber, entryDetails.aisle);
@@ -437,15 +540,69 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
   const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown) === today).length;
   const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt && billingDate(vehicle.exitAt, vehicle.exitTimeKnown) === today).length;
   const incomplete = vehicles.filter(isVisitIncomplete).length;
+  const freeSpots = Math.max(0, capacity - activeVehicles.length);
+  const availableSpotsPct = capacity > 0 ? Math.round((freeSpots / capacity) * 100) : 0;
 
   function closeAddModal() {
-    discardTemporaryPhoto(photoUri);
+    discardTemporaryPhoto(entryPhotos.plate?.uri ?? null);
+    discardTemporaryPhoto(entryPhotos.key?.uri ?? null);
     entryRequest.current = null;
     setIsAddingVehicle(false);
     setPlate('');
+    setManualEntryDate(false);
+    setEntryDateText('');
+    setEntryTimeText('');
     setEntryDetails(detailsForm());
-    setPhotoUri(null);
-    setOcrStatus('idle');
+    setEntryPhotos({});
+  }
+
+  async function applyBonFilter() {
+    const query = bonFilterSearch.trim();
+    if (!query || isFilteringByBon) return;
+    setIsFilteringByBon(true);
+    setBonFilterError('');
+    try {
+      const loadingDocuments = await findLoadingDocumentsForFilter(query, cloud);
+      const releaseDocuments = (await Promise.all(loadingDocuments
+        .filter((item) => item.exitDocumentNumber !== null)
+        .map((item) => readReleaseDocument(item.exitDocumentNumber!, cloud))))
+        .filter((document): document is ReleaseDocument => !!document);
+      const loadingReferences = loadingDocuments.map((item) => normalizeReference(item.document.reference));
+      const loadingPlates = new Set(loadingDocuments.flatMap((item) => item.document.vehicles.map((vehicle) => vehicle.plate)));
+      const visitIds = [...new Set([
+        ...releaseDocuments.flatMap((document) => document.rows.map((row) => row.visitId)),
+        ...vehicles.filter((vehicle) => !vehicle.exitAt && loadingPlates.has(vehicle.plate)).map((vehicle) => vehicle.id),
+      ])];
+      const labels = loadingDocuments.map((item) => item.exitDocumentNumber
+        ? `${item.document.reference} · bon de sortie n° ${formatReleaseNumber(item.exitDocumentNumber)}`
+        : `${item.document.reference} · bon de sortie à créer`);
+      const references = loadingReferences;
+      setBonFilter({ visitIds, references, label: labels.join(' / ') || query });
+      setSearch('');
+    } catch (error) {
+      setBonFilterError(getErrorMessage(error));
+    } finally {
+      setIsFilteringByBon(false);
+    }
+  }
+
+  function clearBonFilter() {
+    setBonFilter(null);
+    setBonFilterSearch('');
+    setBonFilterError('');
+  }
+
+  function toggleManualEntryDate() {
+    if (manualEntryDate) {
+      setManualEntryDate(false);
+      setEntryDateText('');
+      setEntryTimeText('');
+      return;
+    }
+    const current = new Date();
+    setEntryDateText(formatEntryDateInput(current));
+    setEntryTimeText(formatEntryTimeInput(current));
+    setManualEntryDate(true);
   }
 
   function requestCloseAddModal() {
@@ -465,7 +622,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       const keys = (await AsyncStorage.getAllKeys()).filter((key) => key.startsWith(RECOVERY_KEY));
       const backups = await AsyncStorage.multiGet(keys);
       const data = JSON.stringify({
-        vehicles: storedVehiclesRef.current?.map((vehicle) => ({ ...vehicle, photoUri: null })),
+        vehicles: storedVehiclesRef.current?.map((vehicle) => ({ ...vehicle, photoUri: null, keyPhotoUri: null })),
         recovery: backups.map(([, raw]) => raw),
         unreadableRegister: storedVehiclesRef.current === null
           ? await AsyncStorage.getItem(STORAGE_KEY)
@@ -504,10 +661,12 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     return write;
   }
 
-  async function takePlatePhoto() {
+  async function takeEntryPhoto(kind: EntryPhotoKind) {
     if (takingPhoto.current || savingEntry.current) return;
+    const previous = entryPhotos[kind];
+    const attempts = previous?.status === 'unreadable' ? previous.attempts + 1 : 1;
     takingPhoto.current = true;
-    setIsTakingPhoto(true);
+    setTakingKind(kind);
     let hasAndroidDraft = false;
     try {
       if (Platform.OS !== 'web') {
@@ -515,12 +674,12 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         if (!permission.granted) {
           showAlert(
             'Accès à la caméra requis',
-            'Autorisez l’accès à la caméra dans les réglages pour photographier la plaque.',
+            'Autorise l’accès à la caméra dans les réglages ou utilise la saisie manuelle.',
           );
           return;
         }
         if (Platform.OS === 'android') {
-          await AsyncStorage.setItem(CAMERA_DRAFT_KEY, JSON.stringify({ plate, details: entryDetails }));
+          await AsyncStorage.setItem(CAMERA_DRAFT_KEY, JSON.stringify({ plate, details: entryDetails, kind, attempts, photos: entryPhotos }));
           hasAndroidDraft = true;
         }
       }
@@ -529,7 +688,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [4, 3],
-        quality: 0.75,
+        quality: 0.95,
       });
 
       if (!result.canceled) {
@@ -537,14 +696,16 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         if (!asset) throw new Error('La photo prise n’a pas pu être lue.');
 
         const preparedPhotoUri = await preparePhoto(asset);
-        if (photoUri !== preparedPhotoUri) discardTemporaryPhoto(photoUri);
-        setPhotoUri(preparedPhotoUri);
+        if (previous?.uri !== preparedPhotoUri) discardTemporaryPhoto(previous?.uri ?? null);
+        const photo: EntryPhoto = { uri: preparedPhotoUri, attempts, status: 'manual' };
         if (Platform.OS !== 'web') {
-          setOcrStatus('reading');
-          const detected = await readPlateFromPhoto(preparedPhotoUri).catch(() => null);
-          if (detected) setPlate((current) => normalizePlate(current) ? current : detected);
-          setOcrStatus(detected ? 'success' : 'error');
+          setEntryPhotos((current) => ({ ...current, [kind]: { ...photo, status: 'reading' } }));
+          const detected = await readEntryPhoto(preparedPhotoUri, kind).catch(() => null);
+          if (detected && kind === 'plate') setPlate(detected);
+          if (detected && kind === 'key') setEntryDetails((form) => ({ ...form, keyNumber: detected }));
+          photo.status = detected ? 'success' : 'unreadable';
         }
+        setEntryPhotos((current) => ({ ...current, [kind]: photo }));
       }
     } catch (error) {
       showAlert('Photo indisponible', getErrorMessage(error));
@@ -557,8 +718,13 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         }
       }
       takingPhoto.current = false;
-      setIsTakingPhoto(false);
+      setTakingKind(null);
     }
+  }
+
+  function removeEntryPhoto(kind: EntryPhotoKind) {
+    discardTemporaryPhoto(entryPhotos[kind]?.uri ?? null);
+    setEntryPhotos((current) => ({ ...current, [kind]: undefined }));
   }
 
   async function saveVehicleEntry() {
@@ -572,12 +738,22 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       return;
     }
 
-    const entryAt = new Date();
+    const recordedAt = new Date();
+    const entryAt = manualEntryDate ? parseEntryDateTime(entryDateText, entryTimeText) : recordedAt;
+    if (!entryAt) {
+      showAlert('Date invalide', 'Saisissez une date au format AAAA-MM-JJ et une heure au format HH:MM.');
+      return;
+    }
+    if (entryAt.getTime() > recordedAt.getTime()) {
+      showAlert('Date invalide', 'La date et l’heure d’entrée ne peuvent pas être dans le futur.');
+      return;
+    }
     const vehicle: Vehicle = {
-      id: `${entryAt.getTime()}-${normalizedPlate}`,
+      id: `${recordedAt.getTime()}-${normalizedPlate}`,
       plate: normalizedPlate,
       entryAt: entryAt.toISOString(),
-      photoUri,
+      photoUri: entryPhotos.plate?.uri ?? null,
+      keyPhotoUri: entryPhotos.key?.uri ?? null,
       exitAt: null,
       keyNumber: normalizeReference(entryDetails.keyNumber),
       aisle: entryDetails.aisle,
@@ -586,10 +762,10 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
     savingEntry.current = true;
     setIsSaving(true);
-    let storedPhoto: File | undefined;
+    const storedPhotos: File[] = [];
     try {
       if (cloud) {
-        const fingerprint = JSON.stringify([normalizedPlate, photoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
+        const fingerprint = JSON.stringify([normalizedPlate, vehicle.entryAt, vehicle.photoUri, vehicle.keyPhotoUri, vehicle.keyNumber, vehicle.aisle, vehicle.makeModel]);
         const previous = entryRequest.current;
         if (previous?.fingerprint === fingerprint) {
           vehicle.id = previous.id;
@@ -603,7 +779,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         setFilter('active');
         closeAddModal();
         if (!photoSaved) {
-          showAlert('Entrée enregistrée', 'La photo n’a pas pu être envoyée. La plaque est dans le registre.');
+          showAlert('Entrée enregistrée', 'Une photo n’a pas pu être envoyée. Le véhicule figure dans le registre.');
         }
         return;
       }
@@ -611,14 +787,18 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         if (current.some((item) => item.exitAt === null && normalizePlate(item.plate) === normalizedPlate)) {
           throw new Error('Cette plaque est déjà enregistrée dans le parking.');
         }
-        assertAvailableKey(current, normalizeReference(entryDetails.keyNumber));
-        if (photoUri && Platform.OS !== 'web') {
-          const source = new File(photoUri);
-          const extension = /^\.[a-z0-9]+$/i.test(source.extension) ? source.extension : '.jpg';
-          const filename = `plate-${entryAt.getTime()}-${Math.random().toString(36).slice(2)}${extension}`;
-          storedPhoto = new File(Paths.document, filename);
-          await source.copy(storedPhoto);
-          vehicle.photoUri = storedPhoto.uri;
+        if (Platform.OS !== 'web') {
+          for (const field of ['photoUri', 'keyPhotoUri'] as const) {
+            const uri = vehicle[field];
+            if (!uri) continue;
+            const source = new File(uri);
+            const extension = /^\.[a-z0-9]+$/i.test(source.extension) ? source.extension : '.jpg';
+            const filename = `plate-${recordedAt.getTime()}-${randomUUID().replace(/-/g, '')}${extension}`;
+            const stored = new File(Paths.document, filename);
+            storedPhotos.push(stored);
+            await source.copy(stored);
+            vehicle[field] = stored.uri;
+          }
         }
         return [vehicle, ...current];
       });
@@ -626,7 +806,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       closeAddModal();
     } catch (error) {
       try {
-        if (storedPhoto?.exists) storedPhoto.delete();
+        for (const stored of storedPhotos) if (stored.exists) stored.delete();
       } catch {
         // Preserve the original write error if a temporary copy cannot be removed.
       }
@@ -652,6 +832,15 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     return confirmedAt;
   }
 
+  async function updateReleaseConfirmationDate(document: ReleaseDocument, confirmedAt: string) {
+    if (!canManage) throw new Error('Seul un responsable peut corriger la date d’un enlèvement.');
+    if (!canEdit) throw new Error('Actualise le registre avant de corriger la date d’un enlèvement.');
+    const savedDate = await changeReleaseConfirmationDate(document.number, confirmedAt, cloud);
+    setNow(Date.now());
+    setLoadAttempt((attempt) => attempt + 1);
+    return savedDate;
+  }
+
   async function saveVehicleDetails(id: string, form: DetailsForm) {
     if (!canEdit) throw new Error('Actualise le registre avant de modifier la fiche.');
     const keyNumber = normalizeReference(form.keyNumber);
@@ -660,26 +849,39 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       throw new Error('Renseigne un numéro de clé et sélectionne une allée.');
     }
     if (loadingNote && !validLoadingNote(loadingNote)) throw new Error('Le numéro de bon est invalide.');
-    const details = { keyNumber, aisle: form.aisle, makeModel: form.makeModel.trim() || null, loadingNote };
+    const dateText = (form.entryAt ?? '').trim();
+    const entryAt = dateText ? new Date(dateText.includes('T') ? dateText : dateText.replace(' ', 'T')).toISOString() : undefined;
+    if (canManage && (!entryAt || Number.isNaN(Date.parse(entryAt)))) throw new Error('La date d’entrée est invalide.');
+    const plate = normalizePlate(form.plate ?? '');
+    if (canManage && !/^[\p{L}\p{N}]{1,32}$/u.test(plate)) throw new Error('La plaque est invalide.');
+    const details = { keyNumber, aisle: form.aisle, makeModel: form.makeModel.trim() || null, loadingNote, ...(canManage && { plate, entryAt }) };
     if (cloud) {
       await saveCloudVisitDetails(cloud, id, details);
       setLoadAttempt((attempt) => attempt + 1);
       return;
     }
     await withLocalReleaseWrite(() => updateVehicles(async (current) => {
-      const before = current.find((item) => item.id === id && item.exitAt === null);
-      if (!before) throw new Error('Le véhicule a déjà quitté le parking.');
-      assertAvailableKey(current, keyNumber, id);
+      const before = current.find((item) => item.id === id);
+      if (!before) throw new Error('Le véhicule est introuvable.');
+      if (entryAt && before.exitAt && Date.parse(entryAt) > Date.parse(before.exitAt)) {
+        throw new Error('La date d’entrée doit précéder la sortie enregistrée.');
+      }
       if (before.keyNumber !== keyNumber || before.aisle !== details.aisle ||
         (before.loadingNote ?? null) !== loadingNote) {
         await assertLocalVisitNotReserved(id);
       }
-      return current.map((item) => item.id === id ? { ...item, ...details } : item);
+      if (canManage && current.some((item) => item.id !== id && item.exitAt === null && normalizePlate(item.plate) === plate)) {
+        throw new Error('Cette plaque est déjà enregistrée dans le parking.');
+      }
+      return current.map((item) => item.id === id ? { ...item, ...details, ...(entryAt && { entryAt }) } : item);
     }));
   }
 
   async function changeVisitBilling(id: string, action: BillingAction) {
     if (billingUnavailable) throw new Error(billingUnavailable);
+    if (action.remove && (!canManage || !canEdit)) {
+      throw new Error('Seul un responsable peut retirer une prestation du registre à jour.');
+    }
 
     function update(visit: Vehicle): Vehicle {
       const { service, remove } = action;
@@ -695,7 +897,6 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
       await saveCloudService(cloud, id, action.service, action.remove);
       setVehicles((current) => current.map((visit) => {
         if (visit.id !== id) return visit;
-        // A refresh can have picked up another agent's edit during this request.
         try {
           return update(visit);
         } catch {
@@ -708,210 +909,312 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
     await updateVehicles((current) => current.map((visit) => visit.id === id ? update(visit) : visit));
   }
 
+  async function removeEntryData(id: string, action: 'entry' | EntryPhotoKind) {
+    if (!canManage || !canEdit) throw new Error('Seul un responsable peut effectuer cette suppression.');
+    if (cloud) {
+      if (action !== 'entry') {
+        await removeCloudEntryPhoto(cloud, id, action);
+        photoCache.current.delete(entryPhotoPath(cloud.parkingId, id, action));
+        const cleared = action === 'key' ? { keyPhotoUri: null, expectsKeyPhoto: false }
+          : { photoUri: null, expectsPhoto: false };
+        setVehicles((current) => current.map((visit) => visit.id === id
+          ? { ...visit, ...cleared } : visit));
+      } else {
+        await deleteCloudEntry(cloud, id);
+        setVehicles((current) => current.filter((visit) => visit.id !== id));
+      }
+      setLoadAttempt((attempt) => attempt + 1);
+      return;
+    }
+    await withLocalReleaseWrite(() => updateVehicles(async (current) => {
+      const visit = current.find((item) => item.id === id);
+      if (!visit) return current;
+      if (visit.exitAt !== null) throw new Error('Le véhicule a déjà quitté le parking.');
+      if (action === 'entry') {
+        await assertLocalVisitNotReserved(id, 'de supprimer cette entrée');
+        if (visit.billing?.services.length) throw new Error('Retire d’abord les prestations liées à cette entrée.');
+        if (visit.photoUri || visit.keyPhotoUri) throw new Error('Retire d’abord les photos liées à cette entrée.');
+        return current.filter((item) => item.id !== id);
+      }
+      const field = action === 'key' ? 'keyPhotoUri' : 'photoUri';
+      const uri = visit[field];
+      const filename = uri?.split('/').pop();
+      if (Platform.OS !== 'web' && filename && /^plate-\d+-[a-z0-9]*\.[a-z0-9]+$/i.test(filename)) {
+        const photo = new File(Paths.document, filename);
+        if (photo.uri === uri && photo.exists) photo.delete();
+      }
+      return current.map((item) => item.id === id ? { ...item, [field]: null } : item);
+    }));
+  }
+
+  const visibleTabs = WORKSPACE_TABS.filter(({ id }) => canManage || id !== 'finance');
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <KeyboardViewport style={styles.screen}>
+      <KeyboardViewport style={styles.screen} hideAccessibility={Platform.OS === 'android' &&
+        Boolean(isAddingVehicle || showProfile || showDeletionAudit || showStatement || billingVisit || detailVisit ||
+          showExitReport || showEntryDocuments || documentPanel)}>
         <View style={styles.header}>
           <ParkBrand />
-          {onSignOut ? (
-            <Pressable accessibilityRole="button" onPress={onSignOut} disabled={isEntryBusy} style={styles.signOut}>
-              <Text style={styles.registerAction}>Se déconnecter</Text>
-            </Pressable>
-          ) : null}
+          {profile && <ProfileButton profile={profile} onPress={() => setShowProfile(true)} />}
         </View>
 
         {registerMode !== 'release' && <Text style={styles.testMode}>Environnement de test local</Text>}
-        <View accessibilityRole="tablist" style={styles.workspaceTabs}>
-          {WORKSPACE_TABS.filter(({ id }) => canManage || id !== 'finance').map(({ id, label }) => (
-            <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === selectedTab }}
-              onPress={() => {
-                setNow(Date.now());
-                router.setParams({ tab: id });
-              }} style={[styles.workspaceTab, id === selectedTab && styles.workspaceTabSelected]}>
-              <Text style={styles.workspaceTabLabel}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
-          {selectedTab !== 'parking' ? (
-            <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now}
-              localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
-          ) : (
-            <>
-            <Text style={styles.dateLabel}>
-              {new Date(now).toLocaleDateString('fr-FR', {
-                weekday: 'long',
-                day: 'numeric',
-                month: 'long',
-              })}
-            </Text>
-            <View style={styles.vehicleActions}>
-              {canManage && <Pressable accessibilityRole="button" onPress={() => {
-                setNow(Date.now());
-                setShowStatement(true);
-              }} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Facturation</Text>
-              </Pressable>}
-              <Pressable accessibilityRole="button" disabled={!canEdit}
-                onPress={() => setDocumentPanel('loading')} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Bon de chargement</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button"
-                onPress={() => setDocumentPanel('release')} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Bon de sortie</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={!canEdit}
-                onPress={() => { setNow(Date.now()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
-                <Text style={styles.exitButtonText}>Rapport des sorties</Text>
-              </Pressable>
-            </View>
 
-            <View style={styles.summaryCard}>
-              <View style={styles.summaryTopRow}>
-                <View style={styles.liveLabel}>
-                  <View style={styles.liveDot} />
-                  <Text style={styles.liveText}>EN DIRECT</Text>
+        <View style={[styles.bodyRow, isWide && styles.bodyRowWide]}>
+          <View accessibilityRole="tablist" style={[styles.workspaceTabs, isWide && styles.sideTabs]}>
+            {visibleTabs.map(({ id, label }) => (
+              <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: id === selectedTab }}
+                onPress={() => {
+                  setNow(Date.now());
+                  router.setParams({ tab: id });
+                }} style={[styles.workspaceTab, isWide && styles.sideTab, id === selectedTab && styles.workspaceTabSelected]}>
+                <Text style={styles.workspaceTabLabel}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <ScrollView
+            style={[styles.flexOne, isWide && styles.workspaceScroll]}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {selectedTab !== 'parking' ? (
+              <Reports kind={selectedTab} cloud={cloud} vehicles={vehicles} asOf={now} storageOverrides={storageOverrides}
+                visitOverrides={visitBillingOverrides}
+                localError={loadError ?? (isLoading ? 'Chargement du registre…' : null)} />
+            ) : (
+              <>
+                <View style={styles.topMetaRow}>
+                  <Text style={styles.dateLabel}>
+                    {new Date(now).toLocaleDateString('fr-FR', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                    })}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={!canEdit}
+                    onPress={() => setIsAddingVehicle(true)}
+                    style={({ pressed }) => [styles.primaryEntryBtn, (pressed || !canEdit) && styles.pressed]}
+                  >
+                    <Text style={styles.addButtonPlus}>+</Text>
+                    <Text style={styles.addButtonText}>Nouvelle entrée</Text>
+                  </Pressable>
                 </View>
-                <Text style={styles.summaryCaption}>Véhicules présents</Text>
-              </View>
-              <View style={styles.summaryBottomRow}>
-                <Text style={styles.vehicleCount}>{String(activeVehicles.length).padStart(2, '0')}</Text>
-                <View style={styles.summaryDivider} />
-                <View style={styles.summaryStats}>
-                  <Text style={styles.summaryStatNumber}>{todayEntries}</Text>
-                  <Text style={styles.summaryStatLabel}>entrées aujourd’hui</Text>
+
+                <View style={styles.vehicleActions}>
+                  {canManage && <Pressable accessibilityRole="button" onPress={() => {
+                    setNow(Date.now());
+                    setShowStatement(true);
+                  }} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Facturation</Text>
+                  </Pressable>}
+                  <Pressable accessibilityRole="button" disabled={!canEdit}
+                    onPress={() => setDocumentPanel('loading')} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bon de chargement</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button"
+                    onPress={() => setShowEntryDocuments(true)} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bons d’entrée</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button"
+                    onPress={() => setDocumentPanel('release')} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Bon de sortie</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" disabled={!canEdit}
+                    onPress={() => { setNow(Date.now()); setShowExitReport(true); }} style={[styles.exitButton, styles.actionButton]}>
+                    <Text style={styles.exitButtonText}>Rapport des sorties</Text>
+                  </Pressable>
                 </View>
-              </View>
-              <View style={styles.summaryAccent} />
-            </View>
-            <Text style={styles.sectionSubtitle}>
-              {Math.max(0, capacity - activeVehicles.length)} places libres sur {capacity}
-              {' · '}{Math.round(activeVehicles.length / capacity * 100)} % d’occupation
-              {' · '}{todayExits} sortie(s) aujourd’hui
-              {' · '}{incomplete} fiche(s) à compléter
-            </Text>
 
-            <View style={styles.sectionHeading}>
-              <View>
-                <Text style={styles.sectionTitle}>Véhicules</Text>
-                <Text style={styles.sectionSubtitle}>Suivez les mouvements du parking</Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!canEdit}
-                onPress={() => setIsAddingVehicle(true)}
-                style={({ pressed }) => [styles.addButton, (pressed || !canEdit) && styles.pressed]}
-              >
-                <Text style={styles.addButtonPlus}>+</Text>
-                <Text style={styles.addButtonText}>Entrée</Text>
-              </Pressable>
-            </View>
-
-            {loadError && (
-              <View>
-                <Text accessibilityRole="alert" style={styles.storageError}>
-                  {loadError} {cloud ? 'Vérifiez votre connexion ou votre accès.' : 'Le registre est en lecture seule pour préserver les données.'}
-                </Text>
-                <Pressable accessibilityRole="button" disabled={isLoading} onPress={retryLoad}>
-                  <Text style={styles.registerAction}>Réessayer le chargement</Text>
-                </Pressable>
-              </View>
-            )}
-            {hasRecoveryBackup && (
-              <Text accessibilityRole="alert" style={styles.storageError}>
-                Les données illisibles ont été mises de côté. Elles sont disponibles dans l’export du registre.
-              </Text>
-            )}
-
-            <TextInput
-              accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
-              placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
-            />
-            <View style={styles.filterBar}>
-              <FilterButton
-                label="En cours"
-                count={activeVehicles.length}
-                selected={filter === 'active'}
-                onPress={() => setFilter('active')}
-              />
-              <FilterButton
-                label="Historique"
-                count={historyVehicles.length}
-                selected={filter === 'history'}
-                onPress={() => setFilter('history')}
-              />
-            </View>
-
-            {isLoading ? (
-              <View style={styles.loadingState}>
-                <ActivityIndicator color={COLORS.ink} />
-                <Text style={styles.loadingText}>Chargement des véhicules…</Text>
-              </View>
-            ) : visibleVehicles.length === 0 ? (
-              <View style={styles.emptyState}>
-                <View style={styles.emptyIcon}>
-                  <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
+                <View style={styles.summaryCard}>
+                  <View style={styles.summaryTopRow}>
+                    <View style={styles.liveLabel}>
+                      <View style={styles.liveDot} />
+                      <Text style={styles.liveText}>EN DIRECT</Text>
+                    </View>
+                    <Text style={styles.summaryCaption}>
+                      Places disponibles · {freeSpots}/{capacity} ({availableSpotsPct} %)
+                    </Text>
+                  </View>
+                  <View style={styles.summaryBottomRow}>
+                    <Text style={styles.vehicleCount}>{String(activeVehicles.length).padStart(2, '0')}</Text>
+                    <View style={styles.summaryDivider} />
+                    <View style={styles.summaryStats}>
+                      <Text style={styles.summaryStatNumber}>{todayEntries}</Text>
+                      <Text style={styles.summaryStatLabel}>entrées aujourd’hui</Text>
+                    </View>
+                    <View style={styles.summaryDivider} />
+                    <View style={styles.summaryStats}>
+                      <Text style={styles.summaryStatNumber}>{todayExits}</Text>
+                      <Text style={styles.summaryStatLabel}>sorties aujourd’hui</Text>
+                    </View>
+                  </View>
+                  <View style={styles.summaryAccent} />
                 </View>
-                <Text style={styles.emptyTitle}>
-                  {referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                <Text style={styles.sectionSubtitle}>
+                  {incomplete} fiche(s) à compléter
                 </Text>
-                <Text style={styles.emptyDescription}>
-                  {referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
-                    ? loadError
-                      ? 'Aucun véhicule présent ne peut être affiché.'
-                      : 'Enregistrez une entrée pour commencer le suivi.'
-                    : 'Les véhicules sortis apparaîtront ici.'}
+
+                <View style={styles.sectionHeading}>
+                  <View>
+                    <Text style={styles.sectionTitle}>Véhicules</Text>
+                    <Text style={styles.sectionSubtitle}>Suivez les mouvements du parking</Text>
+                  </View>
+                </View>
+
+                {loadError && (
+                  <View>
+                    <Text accessibilityRole="alert" style={styles.storageError}>
+                      {loadError} {cloud ? 'Vérifiez votre connexion ou votre accès.' : 'Le registre est en lecture seule pour préserver les données.'}
+                    </Text>
+                    <Pressable accessibilityRole="button" disabled={isLoading} onPress={retryLoad}>
+                      <Text style={styles.registerAction}>Réessayer le chargement</Text>
+                    </Pressable>
+                  </View>
+                )}
+                {hasRecoveryBackup && (
+                  <Text accessibilityRole="alert" style={styles.storageError}>
+                    Les données illisibles ont été mises de côté. Elles sont disponibles dans l’export du registre.
+                  </Text>
+                )}
+
+                <View style={[styles.searchRow, isWide && styles.searchRowWide]}>
+                  <View style={styles.flexOne}>
+                    <Text style={styles.bonFilterLabel}>Recherche plaque ou n° de clé</Text>
+                    <TextInput
+                      accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
+                      placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
+                    />
+                  </View>
+                  <View style={styles.flexOne}>
+                    <Text style={styles.bonFilterLabel}>Filtrer par bon de chargement · numéro ou référence</Text>
+                    <TextInput
+                      accessibilityLabel="Numéro ou référence du bon de chargement"
+                      value={bonFilterSearch}
+                      onChangeText={(value) => {
+                        setBonFilterSearch(value);
+                        setBonFilterError('');
+                      }}
+                      onSubmitEditing={() => void applyBonFilter()}
+                      placeholder="Ex. 000001 ou BOTP001"
+                      autoCorrect={false}
+                      style={styles.plateResult}
+                    />
+                  </View>
+                </View>
+                <Choice
+                  label={isFilteringByBon ? 'Recherche du bon…' : 'Filtrer les véhicules par ce bon'}
+                  disabled={isFilteringByBon || isLoading || !bonFilterSearch.trim()}
+                  onPress={() => void applyBonFilter()}
+                  selected={!!bonFilter}
+                />
+                {bonFilterError ? <Text accessibilityRole="alert" style={styles.storageError}>{bonFilterError}</Text> : null}
+                {bonFilter && (
+                  <>
+                    <Text style={styles.sectionSubtitle}>
+                      {bonFilter.label} · {visibleVehicles.length} véhicule(s) liés, présents ou sortis
+                    </Text>
+                    <Choice label="Effacer le filtre du bon" onPress={clearBonFilter} />
+                  </>
+                )}
+                {!bonFilter && <View style={styles.filterBar}>
+                  <FilterButton
+                    label="En cours"
+                    count={activeVehicles.length}
+                    selected={filter === 'active'}
+                    onPress={() => setFilter('active')}
+                  />
+                  <FilterButton
+                    label="Historique"
+                    count={historyVehicles.length}
+                    selected={filter === 'history'}
+                    onPress={() => setFilter('history')}
+                  />
+                </View>}
+
+                {isLoading ? (
+                  <View style={styles.loadingState}>
+                    <ActivityIndicator color={COLORS.ink} />
+                    <Text style={styles.loadingText}>Chargement des véhicules…</Text>
+                  </View>
+                ) : visibleVehicles.length === 0 ? (
+                  <View style={styles.emptyState}>
+                    <View style={styles.emptyIcon}>
+                      <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
+                    </View>
+                    <Text style={styles.emptyTitle}>
+                      {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                    </Text>
+                    <Text style={styles.emptyDescription}>
+                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                        ? loadError
+                          ? 'Aucun véhicule présent ne peut être affiché.'
+                          : 'Enregistrez une entrée pour commencer le suivi.'
+                        : 'Les véhicules sortis apparaîtront ici.'}
+                    </Text>
+                    {!bonFilter && filter === 'active' && canEdit && !referenceSearch && (
+                      <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
+                        <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                ) : (
+                  <View style={[styles.vehicleList, isWide && styles.vehicleGrid]}>
+                    {visibleVehicles.map((vehicle) => (
+                      <VehicleCard
+                        key={vehicle.id}
+                        vehicle={vehicle}
+                        now={now}
+                        wide={isWide}
+                        onEdit={canEdit ? () => setDetailVisitId(vehicle.id) : undefined}
+                        onBilling={() => {
+                          setNow(Date.now());
+                          setBillingVisitId(vehicle.id);
+                        }}
+                      />
+                    ))}
+                  </View>
+                )}
+
+                <Text style={styles.localNotice}>
+                  {cloud ? 'Registre partagé · actualisation toutes les 15 secondes' : 'Données enregistrées sur cet appareil'}
                 </Text>
-                {filter === 'active' && canEdit && !referenceSearch && (
-                  <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
-                    <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
+                {!cloud && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isLoading || isExporting}
+                    onPress={() => void exportRegister()}
+                  >
+                    <Text style={styles.registerAction}>
+                      {isExporting ? 'Export en cours…' : 'Exporter les fiches du registre'}
+                    </Text>
                   </Pressable>
                 )}
-              </View>
-            ) : (
-              <View style={styles.vehicleList}>
-                {visibleVehicles.map((vehicle) => (
-                  <VehicleCard
-                    key={vehicle.id}
-                    vehicle={vehicle}
-                    now={now}
-                    onEdit={canEdit ? () => setDetailVisitId(vehicle.id) : undefined}
-                    onBilling={() => {
-                      setNow(Date.now());
-                      setBillingVisitId(vehicle.id);
-                    }}
-                  />
-                ))}
-              </View>
+              </>
             )}
-
-            <Text style={styles.localNotice}>
-              {cloud ? 'Registre partagé · actualisation toutes les 15 secondes' : 'Données enregistrées sur cet appareil'}
-            </Text>
-            {!cloud && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isLoading || isExporting}
-                onPress={() => void exportRegister()}
-              >
-                <Text style={styles.registerAction}>
-                  {isExporting ? 'Export en cours…' : 'Exporter les fiches du registre'}
-                </Text>
-              </Pressable>
-            )}
-            </>
-          )}
-        </ScrollView>
+          </ScrollView>
+        </View>
       </KeyboardViewport>
 
+      {showProfile && profile && onSignOut && (
+        <ProfilePanel profile={profile} onClose={() => setShowProfile(false)} onSignOut={onSignOut}
+          onOpenAudit={cloud && canManage ? () => {
+            setShowProfile(false);
+            setShowDeletionAudit(true);
+          } : undefined} />
+      )}
+      {cloud && canManage && showDeletionAudit && (
+        <DeletionAuditPanel cloud={cloud} onClose={() => setShowDeletionAudit(false)} />
+      )}
       {canManage && showStatement && (
         <StatementPanel
-          vehicles={vehicles} asOf={now} unavailable={billingUnavailable}
+          vehicles={vehicles} asOf={now} unavailable={billingUnavailable} storageOverrides={storageOverrides}
+          visitOverrides={visitBillingOverrides}
           onClose={() => setShowStatement(false)}
         />
       )}
@@ -919,30 +1222,29 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
         <VisitBillingPanel
           key={billingVisit.id}
           visit={billingVisit} asOf={now} unavailable={billingUnavailable}
-          canRemove={canManage}
+          canRemove={canManage && canEdit}
           onChange={(action) => changeVisitBilling(billingVisit.id, action)}
           onClose={() => setBillingVisitId(null)}
         />
       )}
       {detailVisit && (
         <EditVehiclePanel key={detailVisit.id} visit={detailVisit} onClose={() => setDetailVisitId(null)}
-          onSave={(form) => saveVehicleDetails(detailVisit.id, form)} />
+          onRemove={canManage && canEdit ? (action) => removeEntryData(detailVisit.id, action) : undefined}
+          canManage={canManage} onSave={(form) => saveVehicleDetails(detailVisit.id, form)} />
       )}
       {showExitReport && (
         <ExitReportPanel vehicles={historyVehicles} asOf={now} onClose={() => setShowExitReport(false)} />
       )}
+      {showEntryDocuments && <EntryDocumentPanel vehicles={vehicles} cloud={cloud} canIssue={canEdit}
+        onClose={() => setShowEntryDocuments(false)} />}
       {documentPanel && (
         <LoadingNotePanel key={documentPanel} vehicles={vehicles} cloud={cloud} lookup={documentPanel === 'release'}
-          canConfirm={canEdit} canCancel={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
+          canConfirm={canEdit} canManage={canManage && canEdit} onConfirm={confirmRelease} onCreate={() => setDocumentPanel('loading')}
+          onUpdateConfirmationDate={updateReleaseConfirmationDate}
           onClose={() => setDocumentPanel(null)} />
       )}
 
-      <Modal
-        animationType="slide"
-        onRequestClose={requestCloseAddModal}
-        transparent
-        visible={isAddingVehicle}
-      >
+      <KeyboardDialog onClose={requestCloseAddModal} visible={isAddingVehicle}>
         <KeyboardViewport modal style={styles.modalOverlay}>
           <Pressable onPress={requestCloseAddModal} style={styles.modalBackdrop} />
           <ScrollView
@@ -970,6 +1272,7 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
 
             <Text style={styles.inputLabel}>PLAQUE D’IMMATRICULATION</Text>
             <TextInput
+              ref={plateInput}
               accessibilityLabel="Plaque d’immatriculation"
               autoCapitalize="characters"
               autoCorrect={false}
@@ -980,66 +1283,59 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
               style={styles.plateResult}
               value={plate}
             />
+            <EntryPhotoActions kind="plate" photo={entryPhotos.plate} busy={isEntryBusy}
+              onTake={() => void takeEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')} />
             <View style={styles.detailsFields}>
-              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy} />
+              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                keyInput={keyInput} keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
+                  onTake={() => void takeEntryPhoto('key')} onRemove={() => removeEntryPhoto('key')} />} />
             </View>
-
-            <Text style={[styles.inputLabel, styles.photoLabel]}>PHOTO DE LA PLAQUE (FACULTATIVE)</Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={isEntryBusy}
-              onPress={() => void takePlatePhoto()}
-              style={({ pressed }) => [styles.photoButton, (pressed || isEntryBusy) && styles.pressed]}
-            >
-              {photoUri ? (
-                <>
-                  <Image source={{ uri: photoUri }} style={styles.photoPreview} />
-                  <View style={styles.photoButtonTextWrap}>
-                    <Text style={styles.photoButtonTitle}>Photo ajoutée</Text>
-                    <Text style={styles.photoButtonSubtitle}>
-                      {ocrStatus === 'reading'
-                        ? 'Lecture automatique en cours…'
-                        : ocrStatus === 'success'
-                          ? 'Vérifiez la plaque avant d’enregistrer'
-                          : ocrStatus === 'error'
-                            ? 'Lecture impossible · saisissez la plaque'
-                            : 'Toucher pour remplacer la photo'}
-                    </Text>
-                  </View>
-                </>
-              ) : (
-                <>
-                  <View style={styles.cameraIcon}>
-                    <Text style={styles.cameraIconText}>⌾</Text>
-                  </View>
-                  <View style={styles.photoButtonTextWrap}>
-                    <Text style={styles.photoButtonTitle}>Prendre une photo</Text>
-                    <Text style={styles.photoButtonSubtitle}>Cadrez clairement la plaque</Text>
-                  </View>
-                  <Text style={styles.photoChevron}>›</Text>
-                </>
-              )}
-            </Pressable>
-            {photoUri && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isEntryBusy}
-                onPress={() => {
-                  discardTemporaryPhoto(photoUri);
-                  setPhotoUri(null);
-                  setOcrStatus('idle');
-                }}
-              >
-                <Text style={styles.registerAction}>Retirer la photo</Text>
-              </Pressable>
-            )}
 
             <View style={styles.timeInfo}>
               <Text style={styles.timeInfoIcon}>◷</Text>
               <Text style={styles.timeInfoText}>
-                Date et heure d’entrée enregistrées automatiquement
+                Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement
               </Text>
             </View>
+            <Choice
+              disabled={isEntryBusy}
+              label={manualEntryDate ? 'Revenir à la date et à l’heure actuelles' : 'Saisir manuellement la date et l’heure d’entrée'}
+              onPress={toggleManualEntryDate}
+            />
+            {manualEntryDate && (
+              <View style={styles.entryDateFields}>
+                <View style={styles.entryDateField}>
+                  <Text style={styles.inputLabel}>DATE D’ENTRÉE · AAAA-MM-JJ</Text>
+                  <TextInput
+                    accessibilityLabel="Date d’entrée, format année mois jour"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isEntryBusy}
+                    maxLength={10}
+                    onChangeText={setEntryDateText}
+                    placeholder="2026-11-27"
+                    placeholderTextColor={COLORS.muted}
+                    style={styles.entryDateInput}
+                    value={entryDateText}
+                  />
+                </View>
+                <View style={styles.entryDateField}>
+                  <Text style={styles.inputLabel}>HEURE · HH:MM</Text>
+                  <TextInput
+                    accessibilityLabel="Heure d’entrée, format heures minutes"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isEntryBusy}
+                    maxLength={5}
+                    onChangeText={setEntryTimeText}
+                    placeholder="08:30"
+                    placeholderTextColor={COLORS.muted}
+                    style={styles.entryDateInput}
+                    value={entryTimeText}
+                  />
+                </View>
+              </View>
+            )}
 
             <Pressable
               accessibilityRole="button"
@@ -1058,8 +1354,36 @@ function ParkingScreen({ cloud, role = 'responsable', onSignOut }: {
             </Pressable>
           </ScrollView>
         </KeyboardViewport>
-      </Modal>
+      </KeyboardDialog>
     </SafeAreaView>
+  );
+}
+
+function EntryPhotoActions({ kind, photo, busy, onTake, onRemove }: {
+  kind: EntryPhotoKind; photo?: EntryPhoto; busy: boolean;
+  onTake: () => void; onRemove: () => void;
+}) {
+  const isPlate = kind === 'plate';
+  const label = isPlate ? 'la plaque' : 'le numéro de clé';
+  const failedTwice = photo?.status === 'unreadable' && photo.attempts >= 2;
+  const message = photo?.status === 'success' ? `Vérifie ${label} avant d’enregistrer.`
+    : photo?.status === 'reading' ? 'Lecture de la photo en cours…'
+    : photo?.status === 'manual' ? `Photo ajoutée. Saisis ${label} à la main dans le navigateur.`
+    : failedTwice ? `La deuxième photo est illisible. La photo est conservée. Saisis ${label} à la main.`
+    : 'Lecture incertaine. Reprends la photo de face, en rapprochant et en évitant les reflets.';
+  return (
+    <View style={styles.entryPhotoActions}>
+      {photo && <View style={styles.entryPhotoReview}>
+        <Image source={{ uri: photo.uri }} accessibilityLabel={isPlate ? 'Photo de la plaque' : 'Photo du numéro de clé'}
+          resizeMode="contain" style={styles.photoPreview} />
+        <Text accessibilityLiveRegion="polite" style={styles.entryPhotoMessage}>{message}</Text>
+      </View>}
+      {!failedTwice && <Choice disabled={busy} onPress={onTake}
+        label={photo?.status === 'unreadable' ? `Reprendre en photo ${label}`
+          : photo ? `Remplacer la photo — ${label}` : `Photographier ${label}`} />}
+      {photo && photo.status !== 'reading' && <Choice label={isPlate ? 'Retirer la photo de la plaque' : 'Retirer la photo du numéro de clé'}
+        disabled={busy} onPress={onRemove} />}
+    </View>
   );
 }
 
@@ -1092,11 +1416,13 @@ function FilterButton({
 function VehicleCard({
   vehicle,
   now,
+  wide = false,
   onEdit,
   onBilling,
 }: {
   vehicle: Vehicle;
   now: number;
+  wide?: boolean;
   onEdit?: () => void;
   onBilling: () => void;
 }) {
@@ -1105,7 +1431,7 @@ function VehicleCard({
   const duration = formatDuration(vehicle.entryAt, endAt);
 
   return (
-    <View style={styles.vehicleCard}>
+    <View style={[styles.vehicleCard, wide && styles.vehicleCardWide]}>
       <View style={styles.vehicleCardTop}>
         {vehicle.photoUri ? (
           <Image source={{ uri: vehicle.photoUri }} style={styles.platePhoto} />
@@ -1117,9 +1443,11 @@ function VehicleCard({
         <View style={styles.vehicleInfo}>
           <Text style={styles.vehiclePlate}>{vehicle.plate}</Text>
           <Text style={styles.vehicleEntry}>Clé {vehicle.keyNumber || '—'} · Allée {vehicle.aisle || '—'}</Text>
+          {vehicle.keyPhotoUri && <Image source={{ uri: vehicle.keyPhotoUri }} resizeMode="contain"
+            accessibilityLabel="Photo du numéro de clé" style={styles.photoPreview} />}
           {vehicle.makeModel && <Text style={styles.vehicleEntry}>{vehicle.makeModel}</Text>}
           {vehicle.loadingNote && <Text style={styles.vehicleEntry}>Bon · {vehicle.loadingNote}</Text>}
-          {isVisitIncomplete(vehicle) && <Text style={styles.vehicleEntry}>Fiche à compléter</Text>}
+          {isVisitIncomplete(vehicle) && <Text style={styles.vehicleIncomplete}>Fiche à compléter</Text>}
           <Text style={styles.vehicleEntry}>Entrée · {formatDateTime(vehicle.entryAt, vehicle.entryTimeKnown)}</Text>
           {vehicle.exitAt && (
             <Text style={styles.vehicleEntry}>Sortie · {formatDateTime(vehicle.exitAt, vehicle.exitTimeKnown)}</Text>
@@ -1144,14 +1472,16 @@ function VehicleCard({
             {vehicle.entryTimeKnown === false || vehicle.exitTimeKnown === false ? 'Heure inconnue' : duration}
           </Text>
         </View>
-        {isActive && onEdit && (
-          <Pressable accessibilityRole="button" onPress={onEdit} style={styles.exitButton}>
-            <Text style={styles.exitButtonText}>Modifier la fiche</Text>
+        <View style={styles.cardActions}>
+          {onEdit && (
+            <Pressable accessibilityRole="button" onPress={onEdit} style={styles.exitButton}>
+              <Text style={styles.exitButtonText}>{isActive ? 'Modifier la fiche' : 'Modifier les informations'}</Text>
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" onPress={onBilling} style={styles.exitButton}>
+            <Text style={styles.exitButtonText}>Prestations</Text>
           </Pressable>
-        )}
-        <Pressable accessibilityRole="button" onPress={onBilling} style={styles.exitButton}>
-          <Text style={styles.exitButtonText}>Prestations</Text>
-        </Pressable>
+        </View>
       </View>
     </View>
   );
@@ -1164,22 +1494,64 @@ function ParkBrand({ large = false }: { large?: boolean }) {
         <Image source={parkLogo} accessibilityLabel="PerfectLine Park" accessible resizeMode="contain"
           style={[styles.logoImage, large && styles.largeLogoImage]} />
       </View>
-      <Text accessibilityRole="header" style={[styles.brandName, large && styles.largeBrandName]}>Parko</Text>
+      <View style={large && styles.largeBrandText}>
+        <Text accessibilityRole="header" style={[styles.brandName, large && styles.largeBrandName]}>Parko</Text>
+        {version && (
+          <Text style={styles.version} accessibilityLabel={`Version ${version}${buildVersion ? `, build ${buildVersion}` : ''}`}>
+            v{version}{buildVersion ? ` (${buildVersion})` : ''}
+          </Text>
+        )}
+      </View>
       {registerMode !== 'release' && large && <Text style={styles.registerAction}>Environnement de test local</Text>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  flexOne: { flex: 1 },
   testMode: { color: COLORS.muted, fontWeight: '700', paddingHorizontal: 18, marginBottom: 8 },
-  workspaceTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 18, paddingBottom: 6 },
-  workspaceTab: {
-    paddingVertical: 10, paddingHorizontal: 10, borderRadius: 9, backgroundColor: COLORS.white,
-    borderWidth: 1, borderColor: COLORS.border,
+  bodyRow: { flex: 1 },
+  bodyRowWide: { flexDirection: 'row', alignItems: 'stretch' },
+  workspaceScroll: { minHeight: 0 },
+  workspaceTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 18, paddingBottom: 8 },
+  sideTabs: {
+    width: 224,
+    flexDirection: 'column',
+    paddingLeft: 18,
+    paddingRight: 4,
+    paddingTop: 4,
   },
+  workspaceTab: {
+    minHeight: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    justifyContent: 'center',
+  },
+  sideTab: { width: '100%' },
   workspaceTabSelected: { backgroundColor: COLORS.orangeTint, borderColor: COLORS.orange },
-  workspaceTabLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
-  vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  workspaceTabLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  topMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  primaryEntryBtn: {
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    backgroundColor: COLORS.orange,
+    paddingHorizontal: 16,
+    minHeight: 44,
+    borderRadius: 12,
+  },
+  vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   actionButton: { flexBasis: '46%', flexGrow: 1, justifyContent: 'center', minHeight: 44 },
   detailsFields: { marginTop: 14 },
   safeArea: {
@@ -1203,15 +1575,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  largeBrand: { flexDirection: 'column', gap: 4 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  largeBrand: { flexDirection: 'column', gap: 6 },
+  largeBrandText: { alignItems: 'center' },
   brandName: { color: COLORS.ink, fontSize: 22, fontWeight: '900' },
   largeBrandName: { fontSize: 30 },
-  signOut: { flexShrink: 1 },
-  logoFrame: { width: 118, height: 62, overflow: 'hidden', backgroundColor: COLORS.white },
-  logoImage: { position: 'absolute', width: 200, height: 90, left: -41, top: -19 },
-  largeLogoFrame: { width: 212, height: 120 },
-  largeLogoImage: { width: 359, height: 161, left: -74, top: -27 },
+  version: { color: COLORS.muted, fontSize: 11, fontWeight: '600' },
+  logoFrame: { width: 136, height: 52, borderRadius: 10, overflow: 'hidden', backgroundColor: COLORS.white },
+  logoImage: { width: '100%', height: '100%' },
+  largeLogoFrame: { width: 220, height: 96, borderRadius: 12 },
+  largeLogoImage: { width: '100%', height: '100%' },
   scrollContent: {
     paddingHorizontal: 20,
     paddingBottom: 36,
@@ -1219,22 +1592,22 @@ const styles = StyleSheet.create({
   dateLabel: {
     color: COLORS.muted,
     fontSize: 13,
-    fontWeight: '600',
-    marginTop: 7,
-    marginBottom: 14,
+    fontWeight: '700',
     textTransform: 'capitalize',
   },
   summaryCard: {
     backgroundColor: COLORS.ink,
-    borderRadius: 24,
+    borderRadius: 16,
     borderTopWidth: 3,
     borderTopColor: COLORS.orange,
-    padding: 21,
+    padding: 20,
     overflow: 'hidden',
-    minHeight: 159,
+    minHeight: 152,
   },
   summaryTopRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
     justifyContent: 'space-between',
     alignItems: 'center',
   },
@@ -1244,38 +1617,40 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   liveDot: {
-    height: 7,
-    width: 7,
+    height: 8,
+    width: 8,
     borderRadius: 4,
     backgroundColor: COLORS.orange,
   },
   liveText: {
     color: COLORS.orange,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.1,
   },
   summaryCaption: {
     color: COLORS.onDarkMuted,
     fontSize: 12,
+    fontWeight: '600',
   },
   summaryBottomRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    marginTop: 13,
+    marginTop: 14,
   },
   vehicleCount: {
     color: COLORS.white,
-    fontSize: 48,
-    fontWeight: '700',
-    letterSpacing: -2,
-    lineHeight: 54,
+    fontSize: 44,
+    fontWeight: '800',
+    letterSpacing: -1.5,
+    lineHeight: 50,
   },
   summaryDivider: {
     width: 1,
-    height: 38,
+    height: 36,
     backgroundColor: COLORS.onDarkBorder,
-    marginHorizontal: 20,
+    marginHorizontal: 18,
   },
   summaryStats: {
     gap: 2,
@@ -1283,7 +1658,7 @@ const styles = StyleSheet.create({
   summaryStatNumber: {
     color: COLORS.white,
     fontSize: 19,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   summaryStatLabel: {
     color: COLORS.onDarkMuted,
@@ -1300,53 +1675,54 @@ const styles = StyleSheet.create({
     borderColor: COLORS.onDarkBorder,
   },
   sectionHeading: {
-    marginTop: 28,
-    marginBottom: 17,
+    marginTop: 22,
+    marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   sectionTitle: {
     color: COLORS.ink,
-    fontSize: 21,
+    fontSize: 20,
     fontWeight: '800',
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
   },
   sectionSubtitle: {
     color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 4,
-  },
-  addButton: {
-    flexDirection: 'row',
-    gap: 4,
-    alignItems: 'center',
-    backgroundColor: COLORS.orange,
-    paddingHorizontal: 13,
-    height: 42,
-    borderRadius: 14,
+    fontSize: 12,
+    marginTop: 6,
   },
   addButtonPlus: {
     color: COLORS.ink,
-    fontSize: 19,
-    fontWeight: '500',
-    marginTop: -1,
+    fontSize: 20,
+    fontWeight: '700',
+    lineHeight: 22,
   },
   addButtonText: {
     color: COLORS.ink,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
+  searchRow: { gap: 4 },
+  searchRowWide: { flexDirection: 'row', gap: 14 },
   filterBar: {
     backgroundColor: COLORS.neutral,
     borderRadius: 14,
     padding: 4,
     flexDirection: 'row',
+    marginTop: 10,
     marginBottom: 14,
+  },
+  bonFilterLabel: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    marginTop: 10,
+    marginBottom: 6,
   },
   filterButton: {
     flex: 1,
-    height: 38,
+    minHeight: 44,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1363,20 +1739,20 @@ const styles = StyleSheet.create({
   },
   filterButtonText: {
     color: COLORS.muted,
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   filterButtonTextSelected: {
     color: COLORS.ink,
   },
   filterCount: {
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     backgroundColor: COLORS.border,
     overflow: 'hidden',
     borderRadius: 8,
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
   },
   filterCountSelected: {
@@ -1384,32 +1760,40 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.orangeTint,
   },
   vehicleList: {
-    gap: 11,
+    gap: 12,
+  },
+  vehicleGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
   },
   vehicleCard: {
     backgroundColor: COLORS.white,
-    borderRadius: 18,
-    padding: 14,
+    borderRadius: 16,
+    padding: 16,
     borderWidth: 1,
     borderColor: COLORS.border,
+  },
+  vehicleCardWide: {
+    flexBasis: '48.8%',
+    flexGrow: 1,
   },
   vehicleCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   platePhoto: {
-    height: 52,
-    width: 67,
-    borderRadius: 9,
+    height: 54,
+    width: 70,
+    borderRadius: 10,
     backgroundColor: COLORS.border,
   },
   platePlaceholder: {
     height: 48,
-    minWidth: 70,
-    paddingHorizontal: 6,
-    borderRadius: 7,
+    minWidth: 74,
+    paddingHorizontal: 8,
+    borderRadius: 8,
     borderWidth: 2,
-    borderColor: COLORS.inputBorder,
+    borderColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.background,
@@ -1417,8 +1801,8 @@ const styles = StyleSheet.create({
   platePlaceholderText: {
     color: COLORS.ink,
     fontWeight: '900',
-    fontSize: 10,
-    letterSpacing: 0.3,
+    fontSize: 11,
+    letterSpacing: 0.4,
   },
   vehicleInfo: {
     flex: 1,
@@ -1427,17 +1811,22 @@ const styles = StyleSheet.create({
   },
   vehiclePlate: {
     color: COLORS.ink,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
     letterSpacing: 0.5,
   },
   vehicleEntry: {
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
+  },
+  vehicleIncomplete: {
+    color: COLORS.orangeDark,
+    fontSize: 11,
+    fontWeight: '800',
   },
   vehicleStatus: {
     borderRadius: 8,
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 5,
     alignSelf: 'flex-start',
   },
@@ -1448,7 +1837,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.neutral,
   },
   vehicleStatusText: {
-    fontSize: 8,
+    fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.4,
   },
@@ -1469,9 +1858,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  cardActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   durationLabel: {
     color: COLORS.muted,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.8,
   },
@@ -1479,17 +1869,20 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     fontSize: 12,
     fontWeight: '700',
-    marginTop: 4,
+    marginTop: 3,
   },
   exitButton: {
+    minHeight: 44,
     backgroundColor: COLORS.orangeTint,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   exitButtonText: {
     color: COLORS.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   loadingState: {
@@ -1504,21 +1897,22 @@ const styles = StyleSheet.create({
   },
   storageError: {
     color: COLORS.error,
-    marginVertical: 12,
+    fontWeight: '700',
+    marginVertical: 10,
   },
   emptyState: {
     backgroundColor: COLORS.white,
-    borderRadius: 18,
+    borderRadius: 16,
     alignItems: 'center',
     paddingHorizontal: 22,
-    paddingVertical: 25,
+    paddingVertical: 26,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   emptyIcon: {
     height: 44,
     width: 44,
-    borderRadius: 15,
+    borderRadius: 14,
     backgroundColor: COLORS.orangeTint,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1526,48 +1920,57 @@ const styles = StyleSheet.create({
   },
   emptyIconText: {
     color: COLORS.ink,
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '800',
   },
   emptyTitle: {
     color: COLORS.ink,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
     textAlign: 'center',
   },
   emptyDescription: {
     color: COLORS.muted,
-    fontSize: 11,
-    lineHeight: 17,
+    fontSize: 12,
+    lineHeight: 18,
     textAlign: 'center',
     marginTop: 6,
   },
   emptyAction: {
+    minHeight: 44,
     backgroundColor: COLORS.orange,
-    borderRadius: 11,
+    borderRadius: 12,
     paddingVertical: 10,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
     marginTop: 15,
   },
   emptyActionText: {
     color: COLORS.ink,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   localNotice: {
     color: COLORS.muted,
     textAlign: 'center',
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 18,
   },
   signIn: {
-    gap: 14,
     width: '100%',
-    maxWidth: 440,
+    maxWidth: 460,
     alignSelf: 'center',
-    paddingHorizontal: 22,
-    paddingTop: 32,
-    paddingBottom: 28,
+    paddingHorizontal: 20,
+    paddingTop: 28,
+    paddingBottom: 32,
+  },
+  authCard: {
+    gap: 12,
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 22,
   },
   registerAction: {
     color: COLORS.orangeDark,
@@ -1586,10 +1989,12 @@ const styles = StyleSheet.create({
   },
   modalSheet: {
     flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
     maxHeight: '100%',
     backgroundColor: COLORS.background,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
   },
   modalContent: {
     paddingHorizontal: 22,
@@ -1597,18 +2002,18 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 28 : 22,
   },
   modalHandle: {
-    width: 38,
+    width: 40,
     height: 4,
     borderRadius: 2,
     backgroundColor: COLORS.border,
     alignSelf: 'center',
-    marginBottom: 18,
+    marginBottom: 16,
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 23,
+    marginBottom: 20,
   },
   modalTitle: {
     color: COLORS.ink,
@@ -1617,12 +2022,12 @@ const styles = StyleSheet.create({
   },
   modalSubtitle: {
     color: COLORS.muted,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 4,
   },
   closeButton: {
-    height: 34,
-    width: 34,
+    height: 44,
+    width: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 12,
@@ -1630,85 +2035,38 @@ const styles = StyleSheet.create({
   },
   closeButtonText: {
     color: COLORS.ink,
-    fontSize: 23,
-    lineHeight: 25,
+    fontSize: 24,
+    lineHeight: 26,
   },
   inputLabel: {
     color: COLORS.muted,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 1,
-    marginBottom: 8,
+    letterSpacing: 0.9,
+    marginBottom: 6,
   },
   plateResult: {
-    height: 53,
+    minHeight: 48,
     backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 13,
-    paddingHorizontal: 15,
+    borderRadius: 12,
+    paddingHorizontal: 14,
     color: COLORS.ink,
     fontSize: 16,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
-  photoLabel: {
-    marginTop: 20,
-  },
-  photoButton: {
-    minHeight: 70,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    padding: 10,
-  },
-  photoPreview: {
-    height: 50,
-    width: 67,
-    borderRadius: 9,
-    backgroundColor: COLORS.border,
-  },
-  photoButtonTextWrap: {
-    flex: 1,
-    marginLeft: 11,
-  },
-  photoButtonTitle: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  photoButtonSubtitle: {
-    color: COLORS.muted,
-    fontSize: 10,
-    marginTop: 4,
-  },
-  photoChevron: {
-    color: COLORS.muted,
-    fontSize: 24,
-    paddingHorizontal: 5,
-  },
-  cameraIcon: {
-    height: 42,
-    width: 42,
-    borderRadius: 13,
-    backgroundColor: COLORS.orangeTint,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cameraIconText: {
-    color: COLORS.ink,
-    fontSize: 25,
-    fontWeight: '700',
-  },
+  entryPhotoActions: { gap: 8, marginTop: 8 },
+  photoPreview: { height: 54, width: 82, borderRadius: 10, backgroundColor: COLORS.border },
+  entryPhotoReview: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  entryPhotoMessage: { flex: 1, color: COLORS.muted, fontSize: 13 },
   timeInfo: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 17,
-    marginBottom: 17,
+    marginTop: 16,
+    marginBottom: 14,
   },
   timeInfoIcon: {
     color: COLORS.ink,
@@ -1716,19 +2074,44 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   timeInfoText: {
+    flex: 1,
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 11,
+  },
+  entryDateFields: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+    marginBottom: 16,
+  },
+  entryDateField: {
+    flex: 1,
+    minWidth: 0,
+  },
+  entryDateInput: {
+    minHeight: 48,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    color: COLORS.ink,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0,
   },
   submitButton: {
-    minHeight: 52,
+    minHeight: 48,
+    marginTop: 12,
     backgroundColor: COLORS.orange,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 16,
   },
   submitButtonText: {
     color: COLORS.ink,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
   },
   pressed: {
