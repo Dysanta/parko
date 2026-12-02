@@ -1,7 +1,7 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { billingDate, calculateDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
+import { billingDate, calculateDailyFinance, calculateLifetimeFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { exportReportCsv, exportReportPdf } from './billingDocument';
 import { readCloudReports, type CloudRegister, type ReportsSnapshot, type Vehicle } from './cloudRegister';
 import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS, VEHICLE_REPORT_FIELDS, type ReportStatus } from './reportData';
@@ -131,9 +131,15 @@ function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: Rep
   const { width } = useWindowDimensions();
   const today = billingDate(asOf);
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [requestedRate, setRequestedRate] = useState('');
+  const [negotiatedRates, setNegotiatedRates] = useState<Record<string, string>>({});
+  const requestedRate = negotiatedRates[month] ?? '';
+  const setRequestedRate = (value: string) => setNegotiatedRates((current) => ({ ...current, [month]: value }));
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
   const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides) : null;
+  const lifetime = calculateLifetimeFinance(
+    vehicles, asOf, storageOverrides, visitOverrides,
+    Object.fromEntries(Object.entries(negotiatedRates).map(([key, value]) => [key, parseRate(value)])),
+  );
   const money = (value: number | null) => value === null ? 'Tarif à définir' : formatEuros(value);
   const csvMoney = (value: number | null) => value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
   const createRows = (format: (value: number | null) => string) => (finance?.days ?? []).map((day) => [
@@ -148,10 +154,33 @@ function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: Rep
         <Text accessibilityRole="header" style={styles.title}>Suivi financier</Text>
         <Text style={styles.description}>{STORAGE_DAY_LABEL} Les montants sont hors taxes.</Text>
       </View>
+      <View style={styles.summary}>
+        <Text style={styles.highlight}>CA cumulé depuis la première entrée · {money(lifetime.total)}</Text>
+        <Text style={styles.description}>
+          {lifetime.fromDate ? `Du ${lifetime.fromDate} au ${lifetime.throughDate}` : 'Aucun véhicule enregistré'} · {lifetime.entries} entrée(s) · {lifetime.exits} sortie(s)
+        </Text>
+        <Text style={styles.description}>
+          Entrées {formatEuros(lifetime.entryRevenue)} · Sorties {formatEuros(lifetime.exitRevenue)} · Stockage {formatEuros(lifetime.storageRevenue)} · Prestations {formatEuros(lifetime.servicesRevenue)} HT
+        </Text>
+        {lifetime.unpricedMonths.map((unpricedMonth) => (
+          unpricedMonth === month ? (
+            <Text key={unpricedMonth} style={styles.description}>
+              Tarif de stockage à préciser pour {unpricedMonth} dans le relevé mensuel ci-dessous.
+            </Text>
+          ) : (
+            <View key={unpricedMonth} style={styles.field}>
+              <Text style={styles.label}>Tarif de stockage convenu pour {unpricedMonth} (mois sans entrée)</Text>
+              <TextInput accessibilityLabel={`Tarif de stockage convenu pour ${unpricedMonth}`} keyboardType="decimal-pad"
+                placeholder="Ex. 1,70" value={negotiatedRates[unpricedMonth] ?? ''}
+                onChangeText={(value) => setNegotiatedRates((current) => ({ ...current, [unpricedMonth]: value }))}
+                style={styles.input} />
+            </View>
+          )
+        ))}
+      </View>
       <Text style={styles.label}>Mois</Text>
       <TextInput accessibilityLabel="Mois du suivi financier" value={month} onChangeText={(value) => {
         setMonth(value);
-        setRequestedRate('');
       }} placeholder="AAAA-MM" maxLength={7} style={styles.input} />
       {!validMonth && <Text style={styles.error}>Saisis un mois en cours ou passé, au format AAAA-MM.</Text>}
       {finance && (

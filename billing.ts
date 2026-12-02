@@ -188,6 +188,64 @@ export function calculateStatement(
 
 export type Statement = ReturnType<typeof calculateStatement>;
 
+export function calculateLifetimeFinance(
+  vehicles: BillableVisit[],
+  asOf: number,
+  storageOverrides: DailyStorageOverride[] = [],
+  visitOverrides: VisitBillingOverride[] = [],
+  negotiatedRates: Record<string, number | null> = {},
+) {
+  const today = billingDate(asOf);
+  const firstDate = vehicles
+    .filter((visit) => Date.parse(visit.entryAt) <= asOf)
+    .map((visit) => billingDate(visit.entryAt, visit.entryTimeKnown))
+    .sort()[0] ?? null;
+  if (!firstDate) {
+    return {
+      fromDate: null, throughDate: today, total: 0, entries: 0, exits: 0, storageDays: 0,
+      entryRevenue: 0, exitRevenue: 0, storageRevenue: 0, servicesRevenue: 0, unpricedMonths: [],
+    };
+  }
+
+  let cursor = new Date(`${firstDate.slice(0, 7)}-01T00:00:00Z`);
+  const lastMonth = today.slice(0, 7);
+  let total = 0;
+  let entries = 0;
+  let exits = 0;
+  let storageDays = 0;
+  let entryRevenue = 0;
+  let exitRevenue = 0;
+  let storageRevenue = 0;
+  let servicesRevenue = 0;
+  const unpricedMonths: string[] = [];
+
+  while (cursor.toISOString().slice(0, 7) <= lastMonth) {
+    const month = cursor.toISOString().slice(0, 7);
+    const statement = calculateStatement(
+      vehicles, month, asOf, negotiatedRates[month] ?? null, storageOverrides, visitOverrides,
+    );
+    const [storage, entry, exit, ...services] = statement.rows;
+    entries += statement.receipts;
+    exits += statement.releases;
+    storageDays += statement.storageDays;
+    entryRevenue += entry.quantity * (entry.rate ?? 0);
+    exitRevenue += exit.quantity * (exit.rate ?? 0);
+    servicesRevenue += services.reduce((sum, row) => sum + row.quantity * (row.rate ?? 0), 0);
+    if (statement.needsRate || storage.rate === null) {
+      if (statement.storageDays > 0) unpricedMonths.push(month);
+    } else {
+      storageRevenue += storage.quantity * storage.rate;
+    }
+    total += statement.total ?? 0;
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+
+  return {
+    fromDate: firstDate, throughDate: today, total: unpricedMonths.length ? null : total,
+    entries, exits, storageDays, entryRevenue, exitRevenue, storageRevenue, servicesRevenue, unpricedMonths,
+  };
+}
+
 export function calculateDailyFinance(
   vehicles: BillableVisit[], month: string, asOf: number, rate?: number | null,
   storageOverrides: DailyStorageOverride[] = [], visitOverrides: VisitBillingOverride[] = [],
