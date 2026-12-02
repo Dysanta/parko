@@ -270,6 +270,38 @@ export function calculateLifetimeFinance(
   };
 }
 
+export function calculateLifetimeDailyFinance(
+  vehicles: BillableVisit[],
+  asOf: number,
+  storageOverrides: DailyStorageOverride[] = [],
+  visitOverrides: VisitBillingOverride[] = [],
+  negotiatedRates: Record<string, number | null> = {},
+  billingTimeZone?: string | null,
+) {
+  const lifetime = calculateLifetimeFinance(
+    vehicles, asOf, storageOverrides, visitOverrides, negotiatedRates, billingTimeZone,
+  );
+  if (!lifetime.fromDate) return { lifetime, days: [] as ReturnType<typeof calculateDailyFinance>['days'] };
+
+  const lastMonth = lifetime.throughDate.slice(0, 7);
+  const days: ReturnType<typeof calculateDailyFinance>['days'] = [];
+  let cursor = new Date(`${lifetime.fromDate.slice(0, 7)}-01T00:00:00Z`);
+  let cumulative: number | null = 0;
+  while (cursor.toISOString().slice(0, 7) <= lastMonth) {
+    const month = cursor.toISOString().slice(0, 7);
+    const report = calculateDailyFinance(
+      vehicles, month, asOf, negotiatedRates[month] ?? null, storageOverrides, visitOverrides, billingTimeZone,
+    );
+    for (const day of report.days) {
+      if (day.date < lifetime.fromDate) continue;
+      cumulative = cumulative === null || day.total === null ? null : cumulative + day.total;
+      days.push({ ...day, cumulative });
+    }
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+  return { lifetime, days };
+}
+
 export function calculateDailyFinance(
   vehicles: BillableVisit[], month: string, asOf: number, rate?: number | null,
   storageOverrides: DailyStorageOverride[] = [], visitOverrides: VisitBillingOverride[] = [],

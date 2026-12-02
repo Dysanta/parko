@@ -1,7 +1,7 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { billingDate, calculateDailyFinance, calculateLifetimeFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
+import { billingDate, calculateDailyFinance, calculateLifetimeDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { exportReportCsv, exportReportPdf } from './billingDocument';
 import { readCloudReports, type CloudRegister, type ReportsSnapshot, type Vehicle } from './cloudRegister';
 import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS, VEHICLE_REPORT_FIELDS, type ReportStatus } from './reportData';
@@ -131,23 +131,51 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
   const { width } = useWindowDimensions();
   const today = billingDate(asOf, true, billingTimeZone);
   const [month, setMonth] = useState(today.slice(0, 7));
+  const [financeView, setFinanceView] = useState<'month' | 'lifetime'>('month');
   const [negotiatedRates, setNegotiatedRates] = useState<Record<string, string>>({});
   const requestedRate = negotiatedRates[month] ?? '';
-  const setRequestedRate = (value: string) => setNegotiatedRates((current) => ({ ...current, [month]: value }));
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
   const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides, billingTimeZone) : null;
-  const lifetime = calculateLifetimeFinance(
+  const lifetimeReport = calculateLifetimeDailyFinance(
     vehicles, asOf, storageOverrides, visitOverrides,
     Object.fromEntries(Object.entries(negotiatedRates).map(([key, value]) => [key, parseRate(value)])),
     billingTimeZone,
   );
+  const lifetime = lifetimeReport.lifetime;
   const money = (value: number | null) => value === null ? 'Tarif à définir' : formatEuros(value);
   const csvMoney = (value: number | null) => value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
-  const createRows = (format: (value: number | null) => string) => (finance?.days ?? []).map((day) => [
+  const createRows = (days: typeof lifetimeReport.days, format: (value: number | null) => string) => days.map((day) => [
     day.date, day.entries, day.exits, day.stored, format(day.entryRevenue), format(day.exitRevenue),
     format(day.storageRevenue), format(day.services), format(day.total), format(day.cumulative), day.present,
   ]);
-  const rows = createRows(money);
+  const rows = createRows(finance?.days ?? [], money);
+  const lifetimeRows = createRows(lifetimeReport.days, money);
+  const lifetimeCsvRows = createRows(lifetimeReport.days, csvMoney);
+  const renderDailyTable = (days: typeof lifetimeReport.days, tableRows: (string | number)[][], cumulativeLabel: string, accessibilityLabel: string) => (
+    width >= 760 ? (
+      <ScrollView horizontal accessibilityLabel={accessibilityLabel}>
+        <View style={styles.table}>
+          <View style={styles.tableHeader}>
+            {financeColumns.map((label) => <Text key={label} style={[styles.tableCell, styles.label]}>{label}</Text>)}
+          </View>
+          {tableRows.map(([date, ...values]) => (
+            <View key={date} style={styles.tableRow}>
+              <Text style={[styles.tableCell, styles.label]}>{date}</Text>
+              {values.map((value, index) => <Text key={financeColumns[index + 1]} style={styles.tableCell}>{value}</Text>)}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    ) : [...days].reverse().map((day) => (
+      <View key={day.date} style={styles.card}>
+        <Text style={styles.label}>{day.date} · {money(day.total)} HT</Text>
+        <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · stockage facturé pour {day.stored} véhicule(s) présent(s) en fin de journée</Text>
+        <Text style={styles.description}>Entrées {money(day.entryRevenue)} · Sorties {money(day.exitRevenue)}</Text>
+        <Text style={styles.description}>Stockage {money(day.storageRevenue)} · Prestations {money(day.services)}</Text>
+        <Text style={styles.label}>{cumulativeLabel} · {money(day.cumulative)} HT</Text>
+      </View>
+    ))
+  );
 
   return (
     <View style={styles.section}>
@@ -191,83 +219,66 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
           </View>
         ))}
         {lifetime.unpricedMonths.map((unpricedMonth) => (
-          unpricedMonth === month ? (
-            <Text key={unpricedMonth} style={styles.description}>
-              Tarif de stockage à préciser pour {unpricedMonth} dans le relevé mensuel ci-dessous.
-            </Text>
-          ) : (
-            <View key={unpricedMonth} style={styles.field}>
-              <Text style={styles.label}>Tarif de stockage convenu pour {unpricedMonth} (mois sans entrée)</Text>
-              <TextInput accessibilityLabel={`Tarif de stockage convenu pour ${unpricedMonth}`} keyboardType="decimal-pad"
-                placeholder="Ex. 1,70" value={negotiatedRates[unpricedMonth] ?? ''}
-                onChangeText={(value) => setNegotiatedRates((current) => ({ ...current, [unpricedMonth]: value }))}
-                style={styles.input} />
-            </View>
-          )
+          <View key={unpricedMonth} style={styles.field}>
+            <Text style={styles.label}>Tarif de stockage convenu pour {unpricedMonth} (mois sans entrée)</Text>
+            <TextInput accessibilityLabel={`Tarif de stockage convenu pour ${unpricedMonth}`} keyboardType="decimal-pad"
+              placeholder="Ex. 1,70" value={negotiatedRates[unpricedMonth] ?? ''}
+              onChangeText={(value) => setNegotiatedRates((current) => ({ ...current, [unpricedMonth]: value }))}
+              style={styles.input} />
+          </View>
         ))}
       </View>
-      <Text style={styles.label}>Mois</Text>
-      <TextInput accessibilityLabel="Mois du suivi financier" value={month} onChangeText={(value) => {
-        setMonth(value);
-      }} placeholder="AAAA-MM" maxLength={7} style={styles.input} />
-      {!validMonth && <Text style={styles.error}>Saisis un mois en cours ou passé, au format AAAA-MM.</Text>}
-      {finance && (
+      <View style={styles.actions}>
+        <Button title="CA du mois" selected={financeView === 'month'} onPress={() => setFinanceView('month')} />
+        <Button title="Détail depuis la première entrée" selected={financeView === 'lifetime'} onPress={() => setFinanceView('lifetime')} />
+      </View>
+      {financeView === 'month' && (
         <>
-          <View style={styles.summary}>
-            <Text style={styles.highlight}>CA du mois · {money(finance.statement.total)}</Text>
-            <Text style={styles.description}>
-              {finance.statement.receipts} entrées · {finance.statement.releases} sorties · {finance.statement.storageDays} jours-véhicules
-            </Text>
-            {finance.storageRate !== null && (
-              <Text style={styles.description}>Stockage · {formatEuros(finance.storageRate)} HT par véhicule et par jour</Text>
-            )}
-          </View>
-          {finance.statement.storageOverrides.map((override) => (
-            <Text key={override.serviceDate} style={styles.description}>
-              Correction ponctuelle du {override.serviceDate} : {override.billedVehicles} véhicule(s) facturé(s). Motif : {override.reason}
-            </Text>
-          ))}
-          {finance.statement.visits.filter((visit) => visit.waivedEntryFee).map((visit) => (
-            <Text key={`${visit.plate}-${visit.entryDay}`} style={styles.description}>
-              Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
-            </Text>
-          ))}
-          {finance.statement.storageDays > 0 && finance.statement.receipts === 0 && (
+          <Text style={styles.label}>Mois</Text>
+          <TextInput accessibilityLabel="Mois du suivi financier" value={month} onChangeText={setMonth}
+            placeholder="AAAA-MM" maxLength={7} style={styles.input} />
+          {!validMonth && <Text style={styles.error}>Saisis un mois en cours ou passé, au format AAAA-MM.</Text>}
+          {finance && (
             <>
-              <Text style={styles.label}>Tarif de stockage convenu pour ce relevé</Text>
-              <TextInput accessibilityLabel="Tarif de stockage convenu" keyboardType="decimal-pad"
-                placeholder="Ex. 1,80" value={requestedRate} onChangeText={setRequestedRate} style={styles.input} />
+              <View style={styles.summary}>
+                <Text style={styles.highlight}>CA du mois · {money(finance.statement.total)}</Text>
+                <Text style={styles.description}>
+                  {finance.statement.receipts} entrées · {finance.statement.releases} sorties · {finance.statement.storageDays} jours-véhicules
+                </Text>
+                {finance.storageRate !== null && (
+                  <Text style={styles.description}>Stockage · {formatEuros(finance.storageRate)} HT par véhicule et par jour</Text>
+                )}
+              </View>
+              {finance.statement.visits.filter((visit) => visit.waivedEntryFee).map((visit) => (
+                <Text key={`${visit.plate}-${visit.entryDay}`} style={styles.description}>
+                  Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
+                </Text>
+              ))}
+              <ExportButtons title={`Suivi financier · ${month}`}
+                subtitle={`CA du mois HT · ${money(finance.statement.total)} · arrêté au ${today}`}
+                filename={`parko-suivi-financier-${month}.csv`} columns={financeColumns}
+                getRows={(kind) => kind === 'csv' ? createRows(finance.days, csvMoney) : rows} disabled={!rows.length || finance.statement.needsRate} />
+              {renderDailyTable(finance.days, rows, 'Cumul du mois', 'Tableau du suivi financier')}
             </>
           )}
-          <ExportButtons title={`Suivi financier · ${month}`}
-            subtitle={`CA du mois HT · ${money(finance.statement.total)} · arrêté au ${today}`}
-            filename={`parko-suivi-financier-${month}.csv`} columns={financeColumns}
-            getRows={(kind) => kind === 'csv' ? createRows(csvMoney) : rows} disabled={!rows.length || finance.statement.needsRate} />
-          {width >= 760 ? (
-            <ScrollView horizontal accessibilityLabel="Tableau du suivi financier">
-              <View style={styles.table}>
-                <View style={styles.tableHeader}>
-                  {financeColumns.map((label) => <Text key={label} style={[styles.tableCell, styles.label]}>{label}</Text>)}
-                </View>
-                {rows.map(([date, ...values]) => (
-                  <View key={date} style={styles.tableRow}>
-                    <Text style={[styles.tableCell, styles.label]}>{date}</Text>
-                    {values.map((value, index) => (
-                      <Text key={financeColumns[index + 1]} style={styles.tableCell}>{value}</Text>
-                    ))}
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          ) : [...finance.days].reverse().map((day) => (
-            <View key={day.date} style={styles.card}>
-              <Text style={styles.label}>{day.date} · {money(day.total)} HT</Text>
-              <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · stockage facturé pour {day.stored} véhicule(s) présent(s) en fin de journée</Text>
-              <Text style={styles.description}>Entrées {money(day.entryRevenue)} · Sorties {money(day.exitRevenue)}</Text>
-              <Text style={styles.description}>Stockage {money(day.storageRevenue)} · Prestations {money(day.services)}</Text>
-              <Text style={styles.label}>Cumul du mois · {money(day.cumulative)} HT</Text>
-            </View>
-          ))}
+        </>
+      )}
+      {financeView === 'lifetime' && (
+        <>
+          <View style={styles.headerCard}>
+            <Text style={styles.label}>Détail quotidien du CA cumulé</Text>
+            <Text style={styles.description}>
+              {lifetime.fromDate ? `Du ${lifetime.fromDate} au ${lifetime.throughDate}` : 'Aucune entrée à afficher'} · cumul depuis la première entrée
+            </Text>
+          </View>
+          <ExportButtons title="Détail du CA cumulé PARKO"
+            subtitle={`Du ${lifetime.fromDate ?? '—'} au ${lifetime.throughDate} · total HT ${money(lifetime.total)}`}
+            filename="parko-ca-cumule-depuis-premiere-entree.csv" columns={financeColumns}
+            getRows={(kind) => kind === 'csv' ? lifetimeCsvRows : lifetimeRows}
+            disabled={!lifetimeRows.length || lifetime.unpricedMonths.length > 0} />
+          {lifetimeRows.length
+            ? renderDailyTable(lifetimeReport.days, lifetimeRows, 'Cumul depuis la première entrée', 'Tableau du CA cumulé depuis la première entrée')
+            : <Text style={styles.description}>Aucune donnée financière à afficher.</Text>}
         </>
       )}
     </View>

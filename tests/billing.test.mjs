@@ -8,7 +8,7 @@ const source = readFileSync(new URL('../billing.ts', import.meta.url), 'utf8');
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-const { billingDate, calculateStatement, calculateDailyFinance, calculateLifetimeFinance, parseRate } = await import(
+const { billingDate, calculateStatement, calculateDailyFinance, calculateLifetimeFinance, calculateLifetimeDailyFinance, parseRate } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -237,4 +237,20 @@ test('provides lifetime revenue details by movement, storage days, and service t
   assert.deepEqual(lifetime.serviceBreakdown.filter((service) => service.quantity > 0).map(({ kind, quantity, revenue }) => [kind, quantity, revenue]), [
     ['photos', 1, 800], ['full_wash', 1, 3500],
   ]);
+});
+
+test('builds a daily lifetime report from the first entry with a continuous cross-month cumulative total', () => {
+  const visits = [
+    { id: 'lifetime-day-1', plate: 'AB123CD', entryAt: '2026-11-20T08:00:00Z', exitAt: '2026-11-21T08:00:00Z', billingTimeZone: 'Europe/Paris' },
+    { id: 'lifetime-day-2', plate: 'CD456EF', entryAt: '2026-12-01T08:00:00Z', exitAt: null, billingTimeZone: 'Europe/Paris' },
+  ];
+  const report = calculateLifetimeDailyFinance(visits, Date.parse('2026-12-02T20:00:00Z'), [], [], {}, 'Europe/Paris');
+  assert.equal(report.lifetime.fromDate, '2026-11-20');
+  assert.deepEqual(report.days.slice(0, 4).map(({ date, total, cumulative }) => [date, total, cumulative]), [
+    ['2026-11-20', 999, 999], ['2026-11-21', 700, 1699], ['2026-11-22', 0, 1699], ['2026-11-23', 0, 1699],
+  ]);
+  assert.deepEqual(report.days.slice(-2).map(({ date, storageRevenue, cumulative }) => [date, storageRevenue, cumulative]), [
+    ['2026-12-01', 199, 2698], ['2026-12-02', 199, 2897],
+  ]);
+  assert.equal(report.days.length, 13);
 });
