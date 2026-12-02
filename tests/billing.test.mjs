@@ -8,7 +8,7 @@ const source = readFileSync(new URL('../billing.ts', import.meta.url), 'utf8');
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-const { billingDate, calculateStatement, calculateDailyFinance, parseRate } = await import(
+const { billingDate, calculateStatement, calculateDailyFinance, calculateLifetimeFinance, parseRate } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
 
@@ -214,4 +214,27 @@ test('applies exceptional daily storage corrections to the current parking-local
   assert.equal(corrected.days[0].stored, 1);
   assert.equal(corrected.days[0].storageRevenue, 199);
   assert.equal(corrected.statement.storageDays, 1);
+});
+
+test('provides lifetime revenue details by movement, storage days, and service type', () => {
+  const visit = {
+    id: 'lifetime-1', plate: 'AB123CD', entryAt: '2026-11-01T08:00:00Z', exitAt: '2026-11-02T08:00:00Z',
+    billingTimeZone: 'Europe/Paris',
+    billing: { services: [
+      { id: 'service-1', kind: 'photos', performedOn: '2026-11-01' },
+      { id: 'service-2', kind: 'full_wash', performedOn: '2026-11-02' },
+    ] },
+  };
+  const lifetime = calculateLifetimeFinance([visit], Date.parse('2026-11-03T12:00:00Z'), [], [], {}, 'Europe/Paris');
+  assert.equal(lifetime.entries, 1);
+  assert.equal(lifetime.exits, 1);
+  assert.equal(lifetime.storageDays, 1);
+  assert.equal(lifetime.storageRevenue, 199);
+  assert.equal(lifetime.entryRevenue, 800);
+  assert.equal(lifetime.exitRevenue, 700);
+  assert.equal(lifetime.servicesRevenue, 4300);
+  assert.equal(lifetime.total, 5999);
+  assert.deepEqual(lifetime.serviceBreakdown.filter((service) => service.quantity > 0).map(({ kind, quantity, revenue }) => [kind, quantity, revenue]), [
+    ['photos', 1, 800], ['full_wash', 1, 3500],
+  ]);
 });

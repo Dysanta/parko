@@ -160,9 +160,36 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
         <Text style={styles.description}>
           {lifetime.fromDate ? `Du ${lifetime.fromDate} au ${lifetime.throughDate}` : 'Aucun véhicule enregistré'} · {lifetime.entries} entrée(s) · {lifetime.exits} sortie(s)
         </Text>
-        <Text style={styles.description}>
-          Entrées {formatEuros(lifetime.entryRevenue)} · Sorties {formatEuros(lifetime.exitRevenue)} · Stockage {formatEuros(lifetime.storageRevenue)} · Prestations {formatEuros(lifetime.servicesRevenue)} HT
-        </Text>
+        <View style={styles.row}>
+          <View style={styles.rowLabel}>
+            <Text style={styles.label}>Stockage</Text>
+            <Text style={styles.description}>{lifetime.storageDays} jours-véhicules · tarif appliqué selon le palier de chaque mois</Text>
+          </View>
+          <Text style={styles.rowAmount}>{lifetime.unpricedMonths.length ? 'Tarif à définir' : formatEuros(lifetime.storageRevenue)}</Text>
+        </View>
+        <View style={styles.row}>
+          <View style={styles.rowLabel}>
+            <Text style={styles.label}>Réception et rangement</Text>
+            <Text style={styles.description}>{lifetime.entries} entrée(s) · 8,00 € HT / entrée</Text>
+          </View>
+          <Text style={styles.rowAmount}>{formatEuros(lifetime.entryRevenue)}</Text>
+        </View>
+        <View style={styles.row}>
+          <View style={styles.rowLabel}>
+            <Text style={styles.label}>Sortie et mise à disposition</Text>
+            <Text style={styles.description}>{lifetime.exits} sortie(s) · 7,00 € HT / sortie</Text>
+          </View>
+          <Text style={styles.rowAmount}>{formatEuros(lifetime.exitRevenue)}</Text>
+        </View>
+        {lifetime.serviceBreakdown.filter((service) => service.quantity > 0).map((service) => (
+          <View key={service.kind} style={styles.row}>
+            <View style={styles.rowLabel}>
+              <Text style={styles.label}>{service.label}</Text>
+              <Text style={styles.description}>{service.quantity} prestation(s) · {formatEuros(service.rate)} HT / prestation</Text>
+            </View>
+            <Text style={styles.rowAmount}>{formatEuros(service.revenue)}</Text>
+          </View>
+        ))}
         {lifetime.unpricedMonths.map((unpricedMonth) => (
           unpricedMonth === month ? (
             <Text key={unpricedMonth} style={styles.description}>
@@ -305,6 +332,9 @@ const styles = StyleSheet.create({
   highlight: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
   description: { color: COLORS.muted, fontSize: 13 },
   error: { color: COLORS.error, fontWeight: '700' },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 5 },
+  rowLabel: { flex: 1, gap: 2 },
+  rowAmount: { color: COLORS.ink, fontSize: 14, fontWeight: '800', textAlign: 'right' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 },
   field: { flex: 1, minWidth: 120, gap: 4 },
   input: {

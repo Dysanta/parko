@@ -211,10 +211,17 @@ export function calculateLifetimeFinance(
     .filter((visit) => Date.parse(visit.entryAt) <= asOf)
     .map((visit) => billingDate(visit.entryAt, visit.entryTimeKnown, visit.billingTimeZone))
     .sort()[0] ?? null;
+  const serviceBreakdown = Object.entries(SERVICES).map(([kind, service]) => ({
+    kind: kind as ServiceKind,
+    label: service.label,
+    quantity: 0,
+    rate: service.cents,
+    revenue: 0,
+  }));
   if (!firstDate) {
     return {
       fromDate: null, throughDate: today, total: 0, entries: 0, exits: 0, storageDays: 0,
-      entryRevenue: 0, exitRevenue: 0, storageRevenue: 0, servicesRevenue: 0, unpricedMonths: [],
+      entryRevenue: 0, exitRevenue: 0, storageRevenue: 0, servicesRevenue: 0, serviceBreakdown, unpricedMonths: [],
     };
   }
 
@@ -242,6 +249,12 @@ export function calculateLifetimeFinance(
     entryRevenue += entry.quantity * (entry.rate ?? 0);
     exitRevenue += exit.quantity * (exit.rate ?? 0);
     servicesRevenue += services.reduce((sum, row) => sum + row.quantity * (row.rate ?? 0), 0);
+    services.forEach((row, index) => {
+      const service = serviceBreakdown[index];
+      if (!service) return;
+      service.quantity += row.quantity;
+      service.revenue += row.quantity * (row.rate ?? 0);
+    });
     if (statement.needsRate || storage.rate === null) {
       if (statement.storageDays > 0) unpricedMonths.push(month);
     } else {
@@ -253,7 +266,7 @@ export function calculateLifetimeFinance(
 
   return {
     fromDate: firstDate, throughDate: today, total: unpricedMonths.length ? null : total,
-    entries, exits, storageDays, entryRevenue, exitRevenue, storageRevenue, servicesRevenue, unpricedMonths,
+    entries, exits, storageDays, entryRevenue, exitRevenue, storageRevenue, servicesRevenue, serviceBreakdown, unpricedMonths,
   };
 }
 
