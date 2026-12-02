@@ -10,7 +10,7 @@ import { COLORS } from './theme';
 type ReportKind = 'vehicles' | 'finance';
 type ReportData = { vehicles: Vehicle[]; asOf: number };
 const financeColumns = [
-  'Date', 'Entrées', 'Sorties', 'Véhicules stockés', 'CA entrées HT', 'CA sorties HT',
+  'Date', 'Entrées', 'Sorties', 'Véhicules facturés (présents fin de jour)', 'CA entrées HT', 'CA sorties HT',
   'CA stockage HT', 'CA prestations HT', 'CA total jour HT', 'CA cumulé du mois HT', 'Présents fin de jour',
 ];
 
@@ -205,7 +205,7 @@ function FinanceReport({ vehicles, asOf, storageOverrides, visitOverrides }: Rep
           ) : [...finance.days].reverse().map((day) => (
             <View key={day.date} style={styles.card}>
               <Text style={styles.label}>{day.date} · {money(day.total)} HT</Text>
-              <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · {day.stored} stocké(s) · {day.present} présent(s) fin de jour</Text>
+              <Text style={styles.description}>{day.entries} entrée(s) · {day.exits} sortie(s) · stockage facturé pour {day.stored} véhicule(s) présent(s) en fin de journée</Text>
               <Text style={styles.description}>Entrées {money(day.entryRevenue)} · Sorties {money(day.exitRevenue)}</Text>
               <Text style={styles.description}>Stockage {money(day.storageRevenue)} · Prestations {money(day.services)}</Text>
               <Text style={styles.label}>Cumul du mois · {money(day.cumulative)} HT</Text>

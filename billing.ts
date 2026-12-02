@@ -24,7 +24,7 @@ export type VisitBillingOverride = {
   reason: string;
 };
 
-export const STORAGE_DAY_LABEL = 'Toute journée civile entamée est due selon le fuseau horaire de cet appareil.';
+export const STORAGE_DAY_LABEL = 'Le stockage de chaque journée est facturé selon le nombre de véhicules présents en fin de journée.';
 export const ENTRY_FEE = 800;
 export const EXIT_FEE = 700;
 
@@ -110,8 +110,9 @@ export function calculateStatement(
     const exitDay = completed ? billingDate(exited, visit.exitTimeKnown) : null;
     let endOfPresence = dayIndex(today) + 1;
     if (completed && exitDay) {
-      const lastDay = visit.exitTimeKnown === false ? dayIndex(exitDay) - 1 : dayIndex(billingDate(exited - 1));
-      endOfPresence = Math.max(dayIndex(entryDay), lastDay) + 1;
+      // Storage is billed only for days when the vehicle is still present at
+      // the end of the local calendar day. The exit date is therefore excluded.
+      endOfPresence = Math.max(dayIndex(entryDay), dayIndex(exitDay));
     }
     const storageStart = Math.max(start, dayIndex(entryDay));
     const storageEnd = Math.min(end, endOfPresence);
@@ -147,7 +148,14 @@ export function calculateStatement(
       && Number.isSafeInteger(rawBilledVehicles) && rawBilledVehicles >= 0,
   );
   const storageAdjustment = applicableOverrides.filter((override) => !override.waivedVisitId).reduce((sum, override) => {
-    return sum + override.billedVehicles - override.rawBilledVehicles;
+    const dateIndex = dayIndex(override.serviceDate);
+    const currentRawCount = visits.reduce((count, visit) => count + (
+      dateIndex >= visit.storageStart && dateIndex < visit.storageEnd && visit.waivedStorageDate !== override.serviceDate
+        ? 1 : 0
+    ), 0);
+    // Use the newly calculated baseline. Stored raw counts in older overrides
+    // may reflect the former rule that billed vehicles on their exit date.
+    return sum + override.billedVehicles - currentRawCount;
   }, 0);
   const days = Math.max(0, rawStorageDays + storageAdjustment);
   const releases = total('released');
