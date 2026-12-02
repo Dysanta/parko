@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { containsSupabaseSecretKey } from './security-scan.mjs';
 
 const expectedRef = 'ctwmoatvtiwobaobmjsl';
 const forbiddenProductionRef = 'rrqtqtkhmazncjzcjovp';
@@ -25,7 +26,7 @@ const content = bundles.map((file) => readFileSync(file, 'utf8')).join('\n');
 if (!content.includes(`https://${expectedRef}.supabase.co`)) {
   throw new Error('Déploiement refusé : le build ne contient pas l’URL Supabase du projet de test.');
 }
-if (content.includes('sb_secret_')) {
+if (containsSupabaseSecretKey(content)) {
   throw new Error('Déploiement refusé : une clé Supabase secrète est présente dans le build.');
 }
 if (content.includes(forbiddenProductionRef)) {

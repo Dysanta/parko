@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { lockCloudflareHeaders } from './lock-cloudflare-headers.mjs';
+import { containsSupabaseSecretKey } from './security-scan.mjs';
 
 const expectedRef = 'ctwmoatvtiwobaobmjsl';
 const expectedParkingId = '10000000-0000-4000-8000-000000000001';
@@ -45,10 +46,9 @@ child.on('exit', (code) => {
     const files = collectFiles('dist-preview').filter((file) => /\.(?:js|html|json|map)$/.test(file));
     if (!files.length) throw new Error('Export refusé : aucun bundle Web n’a été produit.');
     const bundle = files.map((file) => readFileSync(file, 'utf8')).join('\n');
-    if (bundle.includes('sb_secret_') || bundle.includes('rrqtqtkhmazncjzcjovp')
-      || !bundle.includes(expectedUrl)) {
-      throw new Error('Export refusé : bundle incomplet, clé secrète ou référence de production détectée.');
-    }
+    if (containsSupabaseSecretKey(bundle)) throw new Error('Export refusé : une clé Supabase secrète est présente dans le bundle.');
+    if (bundle.includes('rrqtqtkhmazncjzcjovp')) throw new Error('Export refusé : la référence Supabase de production est présente dans le bundle.');
+    if (!bundle.includes(expectedUrl)) throw new Error('Export refusé : l’URL Supabase de test est absente du bundle.');
     lockCloudflareHeaders('dist-preview', expectedRef);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Export de prévisualisation refusé.');

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { lockCloudflareHeaders } from './lock-cloudflare-headers.mjs';
+import { containsSupabaseSecretKey } from './security-scan.mjs';
 
 const expectedRef = 'rrqtqtkhmazncjzcjovp';
 const expectedParkingId = '846b0fe4-fd28-41b4-b89e-0dab6eb53c4e';
@@ -40,7 +41,7 @@ child.on('exit', (code) => {
   try {
     const bundles = collectFiles('dist-production').filter((file) => /\.(?:js|html|json|map)$/.test(file));
     const contents = bundles.map((file) => readFileSync(file, 'utf8')).join('\n');
-    if (!bundles.length || !contents.includes(expectedUrl) || contents.includes('sb_secret_')
+    if (!bundles.length || !contents.includes(expectedUrl) || containsSupabaseSecretKey(contents)
       || contents.includes('ctwmoatvtiwobaobmjsl')) {
       throw new Error('Export refusé : bundle incomplet, clé secrète ou référence de test détectée.');
     }
