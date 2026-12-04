@@ -9,8 +9,8 @@ import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleD
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
 
-export function VehicleDetailsFields({ value, onChange, disabled, includeNote, keyInput, keyActions }: {
-  value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean;
+export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions }: {
+  value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
   keyInput?: Ref<ComponentRef<typeof TextInput>>; keyActions?: ReactNode;
 }) {
   const [makeMenuOpen, setMakeMenuOpen] = useState(false);
@@ -114,6 +114,21 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, k
           )}
         </View>
       )}
+      {includeModel && <>
+        <Text style={styles.label}>Modèle (facultatif)</Text>
+        <TextInput
+          accessibilityLabel="Modèle du véhicule (facultatif)"
+          value={value.model}
+          editable={!disabled}
+          autoCapitalize="words"
+          autoCorrect={false}
+          maxLength={100}
+          onChangeText={(model) => onChange({ ...value, model })}
+          placeholder="Ex. Model 3"
+          placeholderTextColor={COLORS.muted}
+          style={styles.input}
+        />
+      </>}
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
           onChange={(loadingNote) => onChange({ ...value, loadingNote })} />

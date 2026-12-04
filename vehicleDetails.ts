@@ -20,13 +20,14 @@ export type VehicleDetails = {
   loadingNote?: string | null;
 };
 
-export type DetailsForm = { keyNumber: string; aisle: string; makeModel: string; loadingNote: string; plate?: string; entryAt?: string };
+export type DetailsForm = { keyNumber: string; aisle: string; makeModel: string; model: string; loadingNote: string; plate?: string; entryAt?: string };
 
 export function detailsForm(visit?: VehicleDetails): DetailsForm {
   return {
     keyNumber: visit?.keyNumber ?? '',
     aisle: visit?.aisle ?? '',
     makeModel: visit?.makeModel ?? '',
+    model: '',
     loadingNote: visit?.loadingNote ?? '',
     plate: visit?.plate,
     entryAt: visit?.entryAt,

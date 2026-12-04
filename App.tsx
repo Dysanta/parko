@@ -783,7 +783,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       exitAt: null,
       keyNumber: normalizeReference(entryDetails.keyNumber),
       aisle: entryDetails.aisle,
-      makeModel: entryDetails.makeModel.trim() || null,
+      makeModel: [entryDetails.makeModel.trim(), entryDetails.model.trim()].filter(Boolean).join(' · ') || null,
     };
 
     savingEntry.current = true;
@@ -1313,6 +1313,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               onTake={() => void takeEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')} />
             <View style={styles.detailsFields}>
               <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                includeModel
                 keyInput={keyInput} keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
                   onTake={() => void takeEntryPhoto('key')} onRemove={() => removeEntryPhoto('key')} />} />
             </View>
