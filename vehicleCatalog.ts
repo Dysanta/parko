@@ -29,7 +29,6 @@ function normalizeCatalog(payload: CatalogPayload): VehicleMake[] {
     makes.set(make, models);
   }
   const result = Array.from(makes, ([name, models]) => ({ name, models: [...models].sort((a, b) => a.localeCompare(b)) }))
-    .filter((make) => make.models.length > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
   if (!result.length) throw new Error('Le catalogue ne contient aucun modèle.');
   return result;

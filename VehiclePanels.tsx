@@ -1,6 +1,6 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
 import { exportExitReport } from './billingDocument';
@@ -22,17 +22,18 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogUnavailable, setCatalogUnavailable] = useState(false);
   const [catalogReady, setCatalogReady] = useState(false);
+  const normalizeCatalogName = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .trim().toLocaleLowerCase('fr').replace(/[^\p{L}\p{N}]/gu, '');
+  const availableMakes = Array.from(new Set([...VEHICLE_MAKES, ...catalog.map((make) => make.name)]))
+    .sort((a, b) => a.localeCompare(b));
   const normalizedQuery = makeQuery.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr');
-  const filteredMakes = VEHICLE_MAKES.filter((make) =>
+  const filteredMakes = availableMakes.filter((make) =>
     make.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr').includes(normalizedQuery),
   );
-  const exactMakeExists = VEHICLE_MAKES.some((make) =>
-    make.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr') === normalizedQuery,
-  );
-  const normalizeName = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr');
-  const selectedMake = catalog.find((make) => normalizeName(make.name) === normalizeName(value.makeModel));
-  const normalizedModelQuery = normalizeName(modelQuery.trim());
-  const filteredModels = (selectedMake?.models ?? []).filter((model) => normalizeName(model).includes(normalizedModelQuery));
+  const exactMakeExists = availableMakes.some((make) => normalizeCatalogName(make) === normalizeCatalogName(makeQuery));
+  const selectedMake = catalog.find((make) => normalizeCatalogName(make.name) === normalizeCatalogName(value.makeModel));
+  const normalizedModelQuery = normalizeCatalogName(modelQuery);
+  const filteredModels = (selectedMake?.models ?? []).filter((model) => normalizeCatalogName(model).includes(normalizedModelQuery));
 
   useEffect(() => {
     if (!includeModel || catalogReady) return;
@@ -110,7 +111,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
             style={styles.catalogSearch}
             value={makeQuery}
           />
-          <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled">
+          <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
             {filteredMakes.map((make) => (
               <Pressable
                 key={make}
@@ -144,10 +145,9 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
           )}
         </View>
       )}
-      {includeModel && <>
+      {includeModel && value.makeModel.trim() ? <>
         <Text style={styles.label}>Modèle (facultatif)</Text>
-        {value.makeModel ? <>
-          <Pressable
+        <Pressable
             accessibilityRole="button"
             accessibilityLabel={value.model ? `Modèle : ${value.model}` : 'Choisir un modèle (facultatif)'}
             accessibilityState={{ selected: !!value.model, disabled: disabled || !selectedMake || !catalogReady }}
@@ -163,7 +163,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
             </Text>
             <Text style={styles.catalogChevron}>{modelMenuOpen ? '⌃' : '⌄'}</Text>
           </Pressable>
-          {modelMenuOpen && selectedMake && <View style={styles.catalogMenu}>
+        {modelMenuOpen && selectedMake && <View style={styles.catalogMenu}>
             <TextInput
               accessibilityLabel={`Rechercher un modèle ${selectedMake.name}`}
               autoCapitalize="words"
@@ -175,7 +175,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
               style={styles.catalogSearch}
               value={modelQuery}
             />
-            <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled">
+            <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ selected: value.model === '', disabled }}
@@ -208,8 +208,14 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
               )}
             </ScrollView>
           </View>}
-        </> : <Text style={styles.catalogHint}>Choisis d’abord une marque pour afficher ses modèles.</Text>}
-      </>}
+        <Text
+          accessibilityRole="link"
+          onPress={() => { void Linking.openURL('https://vehiclesdb.com'); }}
+          style={styles.catalogCredit}
+        >
+          Données des modèles : VehiclesDB (CC BY 4.0)
+        </Text>
+      </> : null}
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
           onChange={(loadingNote) => onChange({ ...value, loadingNote })} />
@@ -431,6 +437,7 @@ const styles = StyleSheet.create({
   },
   catalogOptionText: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
   catalogHint: { color: COLORS.muted, fontSize: 12, paddingVertical: 6 },
+  catalogCredit: { color: COLORS.muted, fontSize: 11, textDecorationLine: 'underline', paddingVertical: 3 },
   catalogAction: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
   catalogActionText: { color: COLORS.orangeDark, fontWeight: '800', fontSize: 13 },
   aisles: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
