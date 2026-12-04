@@ -1,5 +1,5 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
@@ -8,7 +8,7 @@ import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
-import { loadVehicleCatalog, type VehicleMake } from './vehicleCatalog';
+import { VEHICLE_CATALOG } from './vehicleCatalog';
 
 export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
@@ -18,10 +18,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const [makeQuery, setMakeQuery] = useState('');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
-  const [catalog, setCatalog] = useState<VehicleMake[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogUnavailable, setCatalogUnavailable] = useState(false);
-  const [catalogReady, setCatalogReady] = useState(false);
+  const catalog = VEHICLE_CATALOG;
   const normalizeCatalogName = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .trim().toLocaleLowerCase('fr').replace(/[^\p{L}\p{N}]/gu, '');
   const availableMakes = Array.from(new Set([...VEHICLE_MAKES, ...catalog.map((make) => make.name)]))
@@ -34,23 +31,6 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const selectedMake = catalog.find((make) => normalizeCatalogName(make.name) === normalizeCatalogName(value.makeModel));
   const normalizedModelQuery = normalizeCatalogName(modelQuery);
   const filteredModels = (selectedMake?.models ?? []).filter((model) => normalizeCatalogName(model).includes(normalizedModelQuery));
-
-  useEffect(() => {
-    if (!includeModel || catalogReady) return;
-    let active = true;
-    setCatalogLoading(true);
-    void loadVehicleCatalog().then((items) => {
-      if (active) setCatalog(items);
-    }).catch(() => {
-      if (active) setCatalogUnavailable(true);
-    }).finally(() => {
-      if (active) {
-        setCatalogLoading(false);
-        setCatalogReady(true);
-      }
-    });
-    return () => { active = false; };
-  }, [includeModel, catalogReady]);
 
   function selectMake(make: string) {
     onChange({ ...value, makeModel: make, model: '' });
@@ -150,8 +130,8 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
         <Pressable
             accessibilityRole="button"
             accessibilityLabel={value.model ? `Modèle : ${value.model}` : 'Choisir un modèle (facultatif)'}
-            accessibilityState={{ selected: !!value.model, disabled: disabled || !selectedMake || !catalogReady }}
-            disabled={disabled || !selectedMake || !catalogReady}
+            accessibilityState={{ selected: !!value.model, disabled: disabled || !selectedMake }}
+            disabled={disabled || !selectedMake}
             onPress={() => {
               setModelQuery('');
               setModelMenuOpen((open) => !open);
@@ -159,7 +139,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
             style={[styles.catalogSelect, (disabled || !selectedMake) && styles.disabled]}
           >
             <Text style={value.model ? styles.catalogSelectedText : styles.catalogPlaceholder}>
-              {!catalogReady || catalogLoading ? 'Chargement des modèles…' : value.model || (selectedMake ? 'Choisir un modèle (facultatif)' : 'Aucun modèle disponible pour cette marque')}
+              {value.model || (selectedMake ? 'Choisir un modèle (facultatif)' : 'Aucun modèle disponible pour cette marque')}
             </Text>
             <Text style={styles.catalogChevron}>{modelMenuOpen ? '⌃' : '⌄'}</Text>
           </Pressable>
@@ -203,8 +183,8 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
                   <Text style={styles.catalogOptionText}>{model}</Text>
                 </Pressable>
               ))}
-              {!catalogLoading && filteredModels.length === 0 && (
-                <Text style={styles.catalogHint}>{catalogUnavailable ? 'Catalogue de modèles indisponible.' : 'Aucun modèle correspondant.'}</Text>
+              {filteredModels.length === 0 && (
+                <Text style={styles.catalogHint}>Aucun modèle correspondant.</Text>
               )}
             </ScrollView>
           </View>}
