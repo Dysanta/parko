@@ -57,7 +57,7 @@ import { ParkingMfa } from './ParkingMfa';
 import { ProfileButton, ProfilePanel, readParkingProfile, type ParkingProfile } from './ParkingProfile';
 import { DeletionAuditPanel } from './DeletionAuditPanel';
 import { registerMode } from './registerEnvironment';
-import { CAMERA_DRAFT_KEY, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
+import { CAMERA_DRAFT_KEY, captureWebCameraPhoto, discardTemporaryPhoto, preparePhoto, readEntryPhoto, recoverCameraDraft } from './registerCamera';
 import type { EntryPhoto, EntryPhotoKind, EntryPhotos } from './entryOcr';
 import { ActivityTextInput as TextInput, SessionActivity, useIdleSession } from './sessionActivity';
 import { checkSecureAuthStorage } from './secureAuthStorage';
@@ -704,21 +704,27 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         }
       }
 
-      const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [4, 3],
-        quality: kind === 'plate' ? 0.8 : 0.95,
-      });
+      let preparedPhotoUri: string | null = null;
+      if (Platform.OS === 'web') {
+        preparedPhotoUri = await captureWebCameraPhoto(kind);
+      } else {
+        const result = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          allowsEditing: true,
+          aspect: [4, 3],
+          quality: kind === 'plate' ? 0.8 : 0.95,
+        });
+        if (!result.canceled) {
+          const asset = result.assets[0];
+          if (!asset) throw new Error('La photo prise n’a pas pu être lue.');
+          preparedPhotoUri = await preparePhoto(asset);
+        }
+      }
 
-      if (!result.canceled) {
-        const asset = result.assets[0];
-        if (!asset) throw new Error('La photo prise n’a pas pu être lue.');
-
-        const preparedPhotoUri = await preparePhoto(asset);
+      if (preparedPhotoUri) {
         if (previous?.uri !== preparedPhotoUri) discardTemporaryPhoto(previous?.uri ?? null);
         const photo: EntryPhoto = { uri: preparedPhotoUri, attempts, status: 'manual' };
-        if (Platform.OS !== 'web') {
+        if (Platform.OS !== 'web' || kind === 'plate') {
           setEntryPhotos((current) => ({ ...current, [kind]: { ...photo, status: 'reading' } }));
           const detected = await readEntryPhoto(preparedPhotoUri, kind).catch(() => null);
           if (detected && kind === 'plate') setPlate(detected);
