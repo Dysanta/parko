@@ -283,8 +283,8 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
     target_parking: parkingId,
     visit_id: vehicle.id,
     plate_text: vehicle.plate,
-    with_photo: vehicle.photoUri !== null,
-    with_key_photo: !!vehicle.keyPhotoUri,
+    with_photo: false,
+    with_key_photo: false,
     key_text: vehicle.keyNumber,
     aisle_text: vehicle.aisle,
     model_text: vehicle.makeModel ?? null,
@@ -298,24 +298,6 @@ export async function registerCloudEntry({ client, parkingId }: CloudRegister, v
   }
   if (error?.code === '23505') throw new Error('Cette plaque est déjà enregistrée dans le parking.');
   if (error) throw new Error(error.message);
-
-  async function uploadPhoto(uri: string | null | undefined, kind: EntryPhotoKind) {
-    if (!uri) return true;
-    try {
-      const image = Platform.OS === 'web' ? await fetch(uri) : new File(uri);
-      const contentType = image instanceof File ? image.type : image.headers.get('Content-Type');
-      const upload = await client.storage.from(bucket).upload(
-        entryPhotoPath(parkingId, vehicle.id, kind),
-        await image.arrayBuffer(),
-        { contentType: contentType || 'image/jpeg' },
-      );
-      return !upload.error;
-    } catch {
-      return false;
-    }
-  }
-  const photos = await Promise.all([uploadPhoto(vehicle.photoUri, 'plate'), uploadPhoto(vehicle.keyPhotoUri, 'key')]);
-  return photos.every(Boolean);
 }
 
 export async function saveCloudVisitDetails({ client, parkingId }: CloudRegister, id: string, details: VehicleDetails) {

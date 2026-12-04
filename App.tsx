@@ -708,7 +708,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [4, 3],
-        quality: 0.95,
+        quality: kind === 'plate' ? 0.8 : 0.95,
       });
 
       if (!result.canceled) {
@@ -794,13 +794,10 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
           vehicle.id = randomUUID();
           entryRequest.current = { fingerprint, id: vehicle.id, entryAt: vehicle.entryAt };
         }
-        const photoSaved = await registerCloudEntry(cloud, vehicle);
+        await registerCloudEntry(cloud, vehicle);
         setLoadAttempt((attempt) => attempt + 1);
         setFilter('active');
         closeAddModal();
-        if (!photoSaved) {
-          showAlert('Entrée enregistrée', 'Une photo n’a pas pu être envoyée. Le véhicule figure dans le registre.');
-        }
         return;
       }
       await updateVehicles(async (current) => {

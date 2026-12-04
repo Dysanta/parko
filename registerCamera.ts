@@ -3,9 +3,10 @@ import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { recognizeText } from 'expo-ocr-kit';
 import { Platform } from 'react-native';
+import { cloudConfig } from './cloudRegister';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
-import { extractKeyNumber, extractPlate, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
+import { extractKeyNumber, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
 
 export const CAMERA_DRAFT_KEY = registerStorageKey('@stationnement/camera-draft');
 
@@ -39,7 +40,10 @@ export function discardTemporaryPhoto(photoUri: string | null) {
 
   try {
     const cacheUri = Paths.cache.uri.replace(/\/$/, '');
-    if (!photoUri.startsWith(`${cacheUri}/ImagePicker/`)) return;
+    // ImagePicker versions/platforms place captures either directly in the
+    // cache root or in an ImagePicker subdirectory. These URIs are only passed
+    // here from the temporary entry-photo flow, so delete any cache-local file.
+    if (!photoUri.startsWith(`${cacheUri}/`)) return;
     const photo = new File(photoUri);
     if (photo.exists) photo.delete();
   } catch {
@@ -48,8 +52,33 @@ export function discardTemporaryPhoto(photoUri: string | null) {
 }
 
 export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind) {
+  if (kind === 'plate') {
+    if (!cloudConfig || cloudConfig === 'invalid') {
+      throw new Error('La lecture des plaques par Plate Recognizer nécessite une connexion au registre PARKO. Tu peux saisir la plaque manuellement.');
+    }
+
+    const blob = Platform.OS === 'web'
+      ? await fetch(photoUri).then(async (response) => {
+          if (!response.ok) throw new Error('La photo de la plaque est inaccessible.');
+          return response.blob();
+        })
+      : new Blob([await new File(photoUri).arrayBuffer()], { type: 'image/jpeg' });
+    if (blob.size === 0) throw new Error('La photo de la plaque est vide.');
+    if (blob.size > 3 * 1024 * 1024) {
+      throw new Error('La photo dépasse la limite de 3 Mo de Plate Recognizer. Reprends-la en cadrant plus près la plaque.');
+    }
+
+    const body = new FormData();
+    body.append('image', blob, 'plate.jpg');
+    body.append('parking_id', cloudConfig.parkingId);
+    const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body });
+    if (error) throw new Error('Le service de lecture de plaque est momentanément indisponible.');
+    const plate = data && typeof data.plate === 'string' ? data.plate : null;
+    return plate && /^[A-Z0-9]{1,32}$/.test(plate) ? plate : null;
+  }
+
   const result = await recognizeText(photoUri);
-  return kind === 'plate' ? extractPlate(result.text) : extractKeyNumber(result.text);
+  return extractKeyNumber(result.text);
 }
 
 export async function recoverCameraDraft() {
