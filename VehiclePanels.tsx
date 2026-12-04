@@ -1,5 +1,5 @@
 import { ActivityTextInput as TextInput } from './sessionActivity';
-import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Choice, Panel } from './BillingPanels';
 import { billingDate, validBillingDate } from './billing';
@@ -8,6 +8,7 @@ import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
+import { loadVehicleCatalog, type VehicleMake } from './vehicleCatalog';
 
 export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
@@ -15,6 +16,12 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
 }) {
   const [makeMenuOpen, setMakeMenuOpen] = useState(false);
   const [makeQuery, setMakeQuery] = useState('');
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
+  const [catalog, setCatalog] = useState<VehicleMake[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogUnavailable, setCatalogUnavailable] = useState(false);
+  const [catalogReady, setCatalogReady] = useState(false);
   const normalizedQuery = makeQuery.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr');
   const filteredMakes = VEHICLE_MAKES.filter((make) =>
     make.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr').includes(normalizedQuery),
@@ -22,11 +29,34 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const exactMakeExists = VEHICLE_MAKES.some((make) =>
     make.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr') === normalizedQuery,
   );
+  const normalizeName = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr');
+  const selectedMake = catalog.find((make) => normalizeName(make.name) === normalizeName(value.makeModel));
+  const normalizedModelQuery = normalizeName(modelQuery.trim());
+  const filteredModels = (selectedMake?.models ?? []).filter((model) => normalizeName(model).includes(normalizedModelQuery));
+
+  useEffect(() => {
+    if (!includeModel || catalogReady) return;
+    let active = true;
+    setCatalogLoading(true);
+    void loadVehicleCatalog().then((items) => {
+      if (active) setCatalog(items);
+    }).catch(() => {
+      if (active) setCatalogUnavailable(true);
+    }).finally(() => {
+      if (active) {
+        setCatalogLoading(false);
+        setCatalogReady(true);
+      }
+    });
+    return () => { active = false; };
+  }, [includeModel, catalogReady]);
 
   function selectMake(make: string) {
-    onChange({ ...value, makeModel: make });
+    onChange({ ...value, makeModel: make, model: '' });
     setMakeQuery('');
     setMakeMenuOpen(false);
+    setModelQuery('');
+    setModelMenuOpen(false);
   }
 
   return (
@@ -116,18 +146,69 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
       )}
       {includeModel && <>
         <Text style={styles.label}>Modèle (facultatif)</Text>
-        <TextInput
-          accessibilityLabel="Modèle du véhicule (facultatif)"
-          value={value.model}
-          editable={!disabled}
-          autoCapitalize="words"
-          autoCorrect={false}
-          maxLength={100}
-          onChangeText={(model) => onChange({ ...value, model })}
-          placeholder="Ex. Model 3"
-          placeholderTextColor={COLORS.muted}
-          style={styles.input}
-        />
+        {value.makeModel ? <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={value.model ? `Modèle : ${value.model}` : 'Choisir un modèle (facultatif)'}
+            accessibilityState={{ selected: !!value.model, disabled: disabled || !selectedMake || !catalogReady }}
+            disabled={disabled || !selectedMake || !catalogReady}
+            onPress={() => {
+              setModelQuery('');
+              setModelMenuOpen((open) => !open);
+            }}
+            style={[styles.catalogSelect, (disabled || !selectedMake) && styles.disabled]}
+          >
+            <Text style={value.model ? styles.catalogSelectedText : styles.catalogPlaceholder}>
+              {!catalogReady || catalogLoading ? 'Chargement des modèles…' : value.model || (selectedMake ? 'Choisir un modèle (facultatif)' : 'Aucun modèle disponible pour cette marque')}
+            </Text>
+            <Text style={styles.catalogChevron}>{modelMenuOpen ? '⌃' : '⌄'}</Text>
+          </Pressable>
+          {modelMenuOpen && selectedMake && <View style={styles.catalogMenu}>
+            <TextInput
+              accessibilityLabel={`Rechercher un modèle ${selectedMake.name}`}
+              autoCapitalize="words"
+              autoCorrect={false}
+              editable={!disabled}
+              onChangeText={setModelQuery}
+              placeholder="Rechercher un modèle"
+              placeholderTextColor={COLORS.muted}
+              style={styles.catalogSearch}
+              value={modelQuery}
+            />
+            <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: value.model === '', disabled }}
+                disabled={disabled}
+                onPress={() => {
+                  onChange({ ...value, model: '' });
+                  setModelMenuOpen(false);
+                }}
+                style={[styles.catalogOption, value.model === '' && styles.selected]}
+              >
+                <Text style={styles.catalogOptionText}>Sans modèle</Text>
+              </Pressable>
+              {filteredModels.map((model) => (
+                <Pressable
+                  key={model}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: value.model === model, disabled }}
+                  disabled={disabled}
+                  onPress={() => {
+                    onChange({ ...value, model });
+                    setModelMenuOpen(false);
+                  }}
+                  style={[styles.catalogOption, value.model === model && styles.selected]}
+                >
+                  <Text style={styles.catalogOptionText}>{model}</Text>
+                </Pressable>
+              ))}
+              {!catalogLoading && filteredModels.length === 0 && (
+                <Text style={styles.catalogHint}>{catalogUnavailable ? 'Catalogue de modèles indisponible.' : 'Aucun modèle correspondant.'}</Text>
+              )}
+            </ScrollView>
+          </View>}
+        </> : <Text style={styles.catalogHint}>Choisis d’abord une marque pour afficher ses modèles.</Text>}
       </>}
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
