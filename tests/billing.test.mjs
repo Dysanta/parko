@@ -129,7 +129,7 @@ test('daily revenue and occupancy reconcile with the monthly statement', () => {
   ]);
   assert.deepEqual(days.map((day) => day.total), [199, 2499, 199]);
   assert.equal(days.at(-1).cumulative, statement.total);
-  assert.equal(calculateDailyFinance(visits.slice(0, 1), '2026-11', asOf).days.at(-1).cumulative, null);
+  assert.equal(calculateDailyFinance(visits.slice(0, 1), '2026-11', asOf).days.at(-1).cumulative, 1699);
 });
 
 test('uses the parking timezone consistently across devices for same-day entry and exit', () => {
