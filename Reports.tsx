@@ -1,7 +1,7 @@
-import { ActivityTextInput as TextInput } from './sessionActivity';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { billingDate, calculateDailyFinance, calculateLifetimeDailyFinance, formatEuros, parseRate, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
+import { ActivityTextInput as TextInput } from './sessionActivity';
+import { billingDate, calculateDailyFinance, calculateLifetimeDailyFinance, formatEuros, STORAGE_DAY_LABEL, validBillingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { exportReportCsv, exportReportPdf } from './billingDocument';
 import { readCloudReports, type CloudRegister, type ReportsSnapshot, type Vehicle } from './cloudRegister';
 import { filterVehicleReport, reportDateTime, vehicleReportRow, VEHICLE_COLUMNS, VEHICLE_REPORT_FIELDS, type ReportStatus } from './reportData';
@@ -132,13 +132,11 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
   const today = billingDate(asOf, true, billingTimeZone);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [financeView, setFinanceView] = useState<'month' | 'lifetime'>('month');
-  const [negotiatedRates, setNegotiatedRates] = useState<Record<string, string>>({});
-  const requestedRate = negotiatedRates[month] ?? '';
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= today.slice(0, 7);
-  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, parseRate(requestedRate), storageOverrides, visitOverrides, billingTimeZone) : null;
+  const finance = validMonth ? calculateDailyFinance(vehicles, month, asOf, null, storageOverrides, visitOverrides, billingTimeZone) : null;
   const lifetimeReport = calculateLifetimeDailyFinance(
     vehicles, asOf, storageOverrides, visitOverrides,
-    Object.fromEntries(Object.entries(negotiatedRates).map(([key, value]) => [key, parseRate(value)])),
+    {},
     billingTimeZone,
   );
   const lifetime = lifetimeReport.lifetime;
@@ -191,7 +189,7 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
         <View style={styles.row}>
           <View style={styles.rowLabel}>
             <Text style={styles.label}>Stockage</Text>
-            <Text style={styles.description}>{lifetime.storageDays} jours-véhicules · tarif appliqué selon le palier de chaque mois</Text>
+            <Text style={styles.description}>{lifetime.storageDays} jours-véhicules · 1,99 € HT par jour-véhicule</Text>
           </View>
           <Text style={styles.rowAmount}>{lifetime.unpricedMonths.length ? 'Tarif à définir' : formatEuros(lifetime.storageRevenue)}</Text>
         </View>
@@ -216,15 +214,6 @@ function FinanceReport({ vehicles, asOf, billingTimeZone, storageOverrides, visi
               <Text style={styles.description}>{service.quantity} prestation(s) · {formatEuros(service.rate)} HT / prestation</Text>
             </View>
             <Text style={styles.rowAmount}>{formatEuros(service.revenue)}</Text>
-          </View>
-        ))}
-        {lifetime.unpricedMonths.map((unpricedMonth) => (
-          <View key={unpricedMonth} style={styles.field}>
-            <Text style={styles.label}>Tarif de stockage convenu pour {unpricedMonth} (mois sans entrée)</Text>
-            <TextInput accessibilityLabel={`Tarif de stockage convenu pour ${unpricedMonth}`} keyboardType="decimal-pad"
-              placeholder="Ex. 1,70" value={negotiatedRates[unpricedMonth] ?? ''}
-              onChangeText={(value) => setNegotiatedRates((current) => ({ ...current, [unpricedMonth]: value }))}
-              style={styles.input} />
           </View>
         ))}
       </View>

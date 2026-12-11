@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import type { Vehicle } from './cloudRegister';
 import {
-  billingDate, calculateStatement, formatEuros, parseRate, SERVICES, STORAGE_DAY_LABEL,
+  billingDate, calculateStatement, formatEuros, SERVICES, STORAGE_DAY_LABEL,
   validBillingDate, type DailyStorageOverride, type ServiceKind, type VisitBillingOverride, type VisitService,
 } from './billing';
 import { exportStatement } from './billingDocument';
@@ -60,12 +60,11 @@ export function StatementPanel({ vehicles, asOf, billingTimeZone, unavailable, o
   visitOverrides?: VisitBillingOverride[];
 }) {
   const [month, setMonth] = useState(() => billingDate(asOf, true, billingTimeZone).slice(0, 7));
-  const [customRate, setCustomRate] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= billingDate(asOf, true, billingTimeZone).slice(0, 7);
   const report = !unavailable && validMonth
-    ? calculateStatement(vehicles, month, asOf, parseRate(customRate), storageOverrides, visitOverrides, billingTimeZone)
+    ? calculateStatement(vehicles, month, asOf, null, storageOverrides, visitOverrides, billingTimeZone)
     : null;
 
   async function exportPdf() {
@@ -91,7 +90,6 @@ export function StatementPanel({ vehicles, asOf, billingTimeZone, unavailable, o
             accessibilityLabel="Mois de facturation" placeholder="AAAA-MM" maxLength={7}
             value={month} onChangeText={(value) => {
               setMonth(value);
-              setCustomRate('');
               setError(null);
             }} style={styles.input}
           />
@@ -113,15 +111,6 @@ export function StatementPanel({ vehicles, asOf, billingTimeZone, unavailable, o
                   Entrée exonérée · {visit.plate} · {visit.entryDay} · {visit.adjustmentReason}
                 </Text>
               ))}
-              {report.rows[0].quantity > 0 && report.receipts === 0 && (
-                <>
-                  <Text style={styles.label}>Stockage reporté sans entrée ce mois-ci · tarif spécifique</Text>
-                  <TextInput
-                    accessibilityLabel="Tarif négocié en euros HT par jour" placeholder="Ex. 1,50"
-                    keyboardType="decimal-pad" value={customRate} onChangeText={setCustomRate} style={styles.input}
-                  />
-                </>
-              )}
               {report.rows.map((row) => (
                 <View key={row.label} style={styles.row}>
                   <View style={styles.rowLabel}>

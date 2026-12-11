@@ -24,7 +24,8 @@ export type VisitBillingOverride = {
   reason: string;
 };
 
-export const STORAGE_DAY_LABEL = 'Le stockage de chaque journée est facturé selon le nombre de véhicules présents en fin de journée.';
+export const STORAGE_DAY_LABEL = 'Le stockage est facturé 1,99 € HT par véhicule présent en fin de journée.';
+export const STORAGE_DAY_RATE = 199;
 export const ENTRY_FEE = 800;
 export const EXIT_FEE = 700;
 
@@ -96,6 +97,8 @@ export function calculateStatement(
   visitOverrides: VisitBillingOverride[] = [],
   billingTimeZone?: string | null,
 ) {
+  // Keep the legacy parameter for callers with saved negotiated-rate state.
+  void negotiatedRate;
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     throw new Error('Choisis un mois de facturation valide.');
   }
@@ -170,9 +173,7 @@ export function calculateStatement(
   const days = Math.max(0, rawStorageDays + storageAdjustment);
   const releases = total('released');
   const billableEntries = visits.reduce((sum, visit) => sum + (visit.received && !visit.waivedEntryFee ? 1 : 0), 0);
-  const agreedRate = negotiatedRate !== null && Number.isSafeInteger(negotiatedRate) && negotiatedRate > 0
-    ? negotiatedRate : null;
-  const rate = receipts === 0 ? agreedRate : receipts <= 100 ? 199 : 170;
+  const rate = STORAGE_DAY_RATE;
   const needsRate = days > 0 && rate === null;
   const rows = [
     { label: 'Stockage', quantity: days, unit: 'jour-véhicule', rate },

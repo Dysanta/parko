@@ -30,8 +30,8 @@ test('splits a stay across months and charges each movement or service only once
   assert.deepEqual(october.rows.map((row) => row.quantity), [1, 1, 0, 1, 0, 0, 0]);
   assert.deepEqual(november.rows.map((row) => row.quantity), [1, 0, 1, 0, 1, 1, 1]);
   assert.equal(october.total, 1799);
-  assert.equal(november.total, 6870);
-  assert.equal(calculateStatement([visit], '2026-11', asOf).total, null);
+  assert.equal(november.total, 6899);
+  assert.equal(calculateStatement([visit], '2026-11', asOf).total, 6899);
 });
 
 test('uses indivisible local days across a daylight saving change', () => {
@@ -90,14 +90,14 @@ test('stays still present contribute only through the calculation date', () => {
   assert.equal(statement.receipts, 0);
 });
 
-test('applies the monthly band to all storage and keeps the movement fees at each boundary', () => {
+test('applies the flat storage rate from the first vehicle and keeps the movement fees', () => {
   const asOf = Date.parse('2026-11-03T00:00');
   const closed = { entryAt: '2026-11-01T10:00:00', exitAt: '2026-11-01T10:10:00' };
-  for (const [entries, rate] of [[1, 199], [100, 199], [101, 170], [200, 170], [201, 170], [250, 170]]) {
+  for (const entries of [1, 100, 101, 200, 201, 250]) {
     const visits = Array.from({ length: entries }, (_, index) => ({ ...closed, plate: `AA${index}` }));
     const statement = calculateStatement(visits, '2026-11', asOf);
     assert.equal(statement.receipts, entries);
-    assert.equal(statement.rows[0].rate, rate);
+    assert.equal(statement.rows[0].rate, 199);
     assert.equal(statement.rows[0].quantity, 0);
     assert.equal(statement.rows[1].quantity, entries);
     assert.equal(statement.rows[2].quantity, entries);
