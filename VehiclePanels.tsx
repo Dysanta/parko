@@ -9,6 +9,7 @@ import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleD
 import { COLORS } from './theme';
 import type { EntryPhotoKind } from './entryOcr';
 import { VEHICLE_CATALOG } from './vehicleCatalog';
+import { EntryDateTimeControl } from './EntryDateTimeControl';
 
 export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
@@ -230,12 +231,6 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const working = useRef(false);
   const entryDate = value.entryAt ?? visit.entryAt;
-  const entryDateInput = (() => {
-    const date = new Date(entryDate);
-    if (Number.isNaN(date.getTime())) return entryDate.slice(0, 16).replace('T', ' ');
-    const pad = (part: number) => String(part).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  })();
 
   async function run(operation: () => Promise<void>, failure: string) {
     if (working.current) return;
@@ -259,10 +254,9 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
         <TextInput accessibilityLabel="Plaque d’immatriculation" value={value.plate ?? visit.plate} editable={!busy}
           autoCapitalize="characters" autoCorrect={false} maxLength={32}
           onChangeText={(plate) => setValue({ ...value, plate })} style={[styles.input, styles.plateInput]} />
-        <Text style={styles.label}>Date et heure d’entrée (AAAA-MM-JJ HH:MM)</Text>
-        <TextInput accessibilityLabel="Date et heure d’entrée" value={entryDateInput}
-          editable={!busy} onChangeText={(entryAt) => setValue({ ...value, entryAt })} placeholder="2026-11-27 14:30"
-          placeholderTextColor={COLORS.muted} style={styles.input} />
+        <Text style={styles.label}>Date et heure d’entrée</Text>
+        <EntryDateTimeControl value={entryDate} disabled={busy}
+          onChange={(entryAt) => setValue({ ...value, entryAt })} />
       </>}
       <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
