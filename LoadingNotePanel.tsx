@@ -35,6 +35,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [manual, setManual] = useState(false);
+  const [letterImport, setLetterImport] = useState(false);
   const [search, setSearch] = useState('');
   const [numberInput, setNumberInput] = useState('');
   const [editingConfirmationDate, setEditingConfirmationDate] = useState(false);
@@ -85,6 +86,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     setDeletedNumber(null);
     setConflict(false);
     setManual(false);
+    setLetterImport(false);
     setSearch('');
     if (asset.size && asset.size > 5_000_000) throw new Error('Choisis un bon PDF de moins de 5 Mo.');
     const reader = await import('./loadingNotePdf');
@@ -98,6 +100,34 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     if (existing && !sameLoadingNote(imported, existing)) {
       setConflict(true);
       throw new Error('Un document différent existe déjà pour ce numéro de chargement.');
+    }
+    setDocument(existing ?? null);
+  }
+
+  async function loadLetter() {
+    const selected = await getDocumentAsync({ type: 'application/pdf', copyToCacheDirectory: true });
+    if (selected.canceled) return;
+    const asset = selected.assets[0];
+    setNote(null);
+    setDocument(null);
+    setSavedLoadingEditReference(null);
+    setPendingAction(null);
+    setDeletedNumber(null);
+    setConflict(false);
+    setManual(false);
+    setLetterImport(true);
+    setSearch('');
+    if (asset.size && asset.size > 5_000_000) throw new Error('Choisis une lettre de voiture PDF de moins de 5 Mo.');
+    const reader = await import('./loadingLetterPdf');
+    const bytes = Platform.OS === 'web' && asset.file
+      ? new Uint8Array(await asset.file.arrayBuffer())
+      : await new File(asset.uri).bytes();
+    const imported = await reader.readLoadingLetterPdf(bytes);
+    const existing = await readReleaseDocument(imported.reference, cloud);
+    setNote({ ...imported, announcedCount: String(imported.vehicles.length) });
+    if (existing && !sameLoadingNote(imported, existing)) {
+      setConflict(true);
+      throw new Error('Un bon différent existe déjà pour cette référence de lettre de voiture.');
     }
     setDocument(existing ?? null);
   }
@@ -162,6 +192,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
     setSearch('');
     setSavedLoadingEditReference(null);
     setManual(true);
+    setLetterImport(false);
   }
 
   function removeVehicleFromDraft(plate: string) {
@@ -263,6 +294,8 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
         <>
           <Choice label={busy ? 'Traitement en cours…' : 'Importer le bon de chargement PDF'}
             onPress={() => void run(load)} disabled={busy} selected />
+          <Choice label={busy ? 'Traitement en cours…' : 'Importer une lettre de voiture PDF'}
+            onPress={() => void run(loadLetter)} disabled={busy} />
           <Choice label="Saisir un bon manuellement" onPress={startManual} disabled={busy} />
           <SavedLoadingDocuments cloud={cloud} disabled={busy} refresh={savedLoadingRevision}
             onOpen={(saved) => void run(async () => {
@@ -275,6 +308,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
               setDocument(savedRelease ?? null);
               setSavedLoadingEditReference(saved.exitDocumentNumber === null ? saved.document.reference : null);
               setManual(saved.exitDocumentNumber === null);
+              setLetterImport(false);
               setSearch('');
               setPendingAction(null);
             })} />
@@ -345,7 +379,9 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
               Modification d’un bon enregistré. Son numéro reste inchangé ; ses informations et véhicules peuvent être ajustés tant qu’aucun bon de sortie n’est créé.
             </Text>
           )}
-          {fields.filter(({ key }) => !manual || !!document || key !== 'announcedCount').map(({ key, label, max }) => (
+          {fields.filter(({ key }) => !manual || !!document || key !== 'announcedCount').map(({ key, label: fieldLabel, max }) => {
+            const label = letterImport && key === 'reference' ? 'Référence de la lettre de voiture' : fieldLabel;
+            return (
             <View key={key} style={styles.field}>
               <Text style={styles.heading}>{label}</Text>
               <TextInput accessibilityLabel={label} value={key === 'pickupLocation' ? document?.pickupLocation ?? note[key] : note[key]}
@@ -355,7 +391,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
                 placeholder={key === 'pickupDate' ? 'AAAA-MM-JJ ou JJ/MM/AAAA' : undefined}
                 onChangeText={(value) => setNote({ ...note, [key]: value })} style={styles.input} />
             </View>
-          ))}
+          );})}
           {manual && !document && (
             <>
               <Text style={styles.heading}>Coche les véhicules à transporter</Text>
@@ -378,7 +414,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
               {eligible.length === 0 && <Text style={styles.detail}>Aucun véhicule ne correspond.</Text>}
             </>
           )}
-          <Text style={styles.heading}>{note.vehicles.length} véhicule(s) sur le bon</Text>
+          <Text style={styles.heading}>{note.vehicles.length} véhicule(s) sur {letterImport ? 'la lettre' : 'le bon'}</Text>
           {!document && !manual && Number(note.announcedCount) !== note.vehicles.length && (
             <Text style={styles.error}>Le nombre à transporter diffère du nombre de véhicules du bon.</Text>
           )}
@@ -414,9 +450,9 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
               disabled={busy} selected onPress={() => void run(() => exportLoadingRelease(readyDocument))} />
           ) : !document?.cancelledAt && (
             <>
-              {!document && <Choice label={savedLoadingEditReference ? 'Enregistrer les modifications' : 'Enregistrer le bon de chargement'} disabled={busy || !canConfirm || conflict}
+              {!document && !letterImport && <Choice label={savedLoadingEditReference ? 'Enregistrer les modifications' : 'Enregistrer le bon de chargement'} disabled={busy || !canConfirm || conflict}
                 onPress={() => void run(saveLoading)} />}
-              <Choice label={document ? 'Compléter le lieu d’enlèvement' : 'Créer le bon de sortie'}
+              <Choice label={document ? 'Compléter le lieu d’enlèvement' : letterImport ? 'Créer le bon de sortie depuis la lettre' : 'Créer le bon de sortie'}
                 disabled={busy || !canConfirm || conflict || (!document && !note.vehicles.length)}
                 selected onPress={() => void run(createExitDocument)} />
             </>
