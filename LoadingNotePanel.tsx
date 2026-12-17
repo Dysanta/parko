@@ -432,6 +432,7 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
   cloud?: CloudRegister; visits: ReadonlyMap<string, Vehicle>; disabled: boolean;
   onOpen: (document: ReleaseDocument) => void;
 }) {
+  const [tab, setTab] = useState<'pending' | 'confirmed'>('pending');
   const [documents, setDocuments] = useState<ReleaseDocument[]>([]);
   const [cursor, setCursor] = useState<number>();
   const [next, setNext] = useState<number>();
@@ -455,8 +456,14 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
 
   return (
     <>
-      <Text style={styles.heading}>Bons enregistrés</Text>
-      {documents.map((saved) => {
+      <Text style={styles.heading}>Bons de sortie</Text>
+      <View style={styles.releaseTabs}>
+        <Choice label="Bons enregistrés"
+          selected={tab === 'pending'} disabled={disabled} onPress={() => setTab('pending')} />
+        <Choice label="Enlèvement validé"
+          selected={tab === 'confirmed'} disabled={disabled} onPress={() => setTab('confirmed')} />
+      </View>
+      {documents.filter((saved) => (!!releaseConfirmationDate(saved, visits)) === (tab === 'confirmed')).map((saved) => {
         const status = saved.cancelledAt ? 'Annulé' : releaseConfirmationDate(saved, visits) ? 'Enlèvement validé' : 'À enlever';
         return <Choice key={saved.number}
           label={`N° ${formatReleaseNumber(saved.number)} · ${saved.reference}\n${saved.rows.length} véhicule(s) · ${status}`}
@@ -472,12 +479,13 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
             setAttempt((value) => value + 1);
           }} />
         </>
-      ) : !loading && (
-        documents.length === 0 ? <Text style={styles.detail}>{cloud ? 'Aucun bon enregistré pour ce parking.'
-          : 'Aucun bon enregistré sur cet appareil.'}</Text> : next !== undefined ?
-            <Choice label="Afficher les bons précédents" disabled={disabled}
-              onPress={() => { setLoading(true); setCursor(next); }} /> : null
-      )}
+      ) : !loading && <>
+        {documents.filter((saved) => (!!releaseConfirmationDate(saved, visits)) === (tab === 'confirmed')).length === 0
+          ? <Text style={styles.detail}>{tab === 'confirmed' ? 'Aucun enlèvement validé dans cette page.' : cloud ? 'Aucun bon enregistré pour ce parking.'
+            : 'Aucun bon enregistré sur cet appareil.'}</Text> : null}
+        {next !== undefined && <Choice label="Afficher les bons précédents" disabled={disabled}
+          onPress={() => { setLoading(true); setCursor(next); }} />}
+      </>}
     </>
   );
 }
@@ -550,6 +558,7 @@ function ReleaseCheckbox({ label, accessibilityLabel, checked, disabled, onPress
 
 const styles = StyleSheet.create({
   heading: { color: COLORS.ink, fontWeight: '800', fontSize: 13 },
+  releaseTabs: { gap: 8, marginVertical: 8 },
   detail: { color: COLORS.muted, fontSize: 12, lineHeight: 17 },
   field: { gap: 6 },
   input: {

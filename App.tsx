@@ -363,7 +363,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const selectedTab = tab === 'vehicles' || (canManage && tab === 'finance') ? tab : 'parking';
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [filter, setFilter] = useState<VehicleFilter>('active');
-  const [search, setSearch] = useState('');
+  const [plateSearchInput, setPlateSearchInput] = useState('');
+  const [keySearchInput, setKeySearchInput] = useState('');
   const [bonFilterSearch, setBonFilterSearch] = useState('');
   const [bonFilter, setBonFilter] = useState<{ visitIds: string[]; references: string[]; label: string } | null>(null);
   const [isFilteringByBon, setIsFilteringByBon] = useState(false);
@@ -536,16 +537,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     () => vehicles.filter((vehicle) => vehicle.exitAt !== null),
     [vehicles],
   );
-  const referenceSearch = normalizeReference(search);
-  const plateSearch = normalizePlate(search);
+  const plateSearch = normalizePlate(plateSearchInput);
+  const keySearch = normalizeReference(keySearchInput);
   const bonVisitIds = bonFilter ? new Set(bonFilter.visitIds) : null;
   const bonReferences = bonFilter ? new Set(bonFilter.references) : null;
   const vehiclesForFilter = bonFilter ? vehicles.filter((vehicle) =>
     bonVisitIds?.has(vehicle.id) || bonReferences?.has(normalizeReference(vehicle.loadingNote ?? '')),
   ) : filter === 'active' ? activeVehicles : historyVehicles;
   const visibleVehicles = vehiclesForFilter.filter((vehicle) =>
-    !referenceSearch || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
-    (vehicle.keyNumber ?? '').includes(referenceSearch),
+    (!plateSearch && !keySearch) || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
+    (!!keySearch && normalizeReference(vehicle.keyNumber ?? '').includes(keySearch)),
   );
   const canEdit = !isLoading && !isRecoveringCamera && loadError === null;
   const billingVisit = vehicles.find((vehicle) => vehicle.id === billingVisitId);
@@ -598,7 +599,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         : `${item.document.reference} · bon de sortie à créer`);
       const references = loadingReferences;
       setBonFilter({ visitIds, references, label: labels.join(' / ') || query });
-      setSearch('');
+      setPlateSearchInput('');
+      setKeySearchInput('');
     } catch (error) {
       setBonFilterError(getErrorMessage(error));
     } finally {
@@ -1111,12 +1113,21 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 
                 <View style={[styles.searchRow, isWide && styles.searchRowWide]}>
                   <View style={styles.flexOne}>
-                    <Text style={styles.bonFilterLabel}>Recherche plaque ou n° de clé</Text>
+                    <Text style={styles.bonFilterLabel}>Recherche par plaque</Text>
                     <TextInput
-                      accessibilityLabel="Rechercher par plaque ou clé" value={search} onChangeText={setSearch}
-                      placeholder="Rechercher par plaque ou clé" autoCorrect={false} style={styles.plateResult}
+                      accessibilityLabel="Rechercher uniquement par plaque" value={plateSearchInput} onChangeText={setPlateSearchInput}
+                      placeholder="Saisir une plaque" autoCorrect={false} style={styles.plateResult}
                     />
                   </View>
+                  <View style={styles.flexOne}>
+                    <Text style={styles.bonFilterLabel}>Recherche par n° de clé</Text>
+                    <TextInput
+                      accessibilityLabel="Rechercher uniquement par numéro de clé" value={keySearchInput} onChangeText={setKeySearchInput}
+                      placeholder="Saisir un numéro de clé" autoCorrect={false} style={styles.plateResult}
+                    />
+                  </View>
+                </View>
+                <View style={[styles.searchRow, isWide && styles.searchRowWide]}>
                   <View style={styles.flexOne}>
                     <Text style={styles.bonFilterLabel}>Filtrer par bon de chargement · numéro ou référence</Text>
                     <TextInput
@@ -1174,16 +1185,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                       <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
                     </View>
                     <Text style={styles.emptyTitle}>
-                      {bonFilter || referenceSearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                      {bonFilter || plateSearch || keySearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
                     </Text>
                     <Text style={styles.emptyDescription}>
-                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : referenceSearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : plateSearch || keySearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
                         ? loadError
                           ? 'Aucun véhicule présent ne peut être affiché.'
                           : 'Enregistrez une entrée pour commencer le suivi.'
                         : 'Les véhicules sortis apparaîtront ici.'}
                     </Text>
-                    {!bonFilter && filter === 'active' && canEdit && !referenceSearch && (
+                    {!bonFilter && filter === 'active' && canEdit && !plateSearch && !keySearch && (
                       <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
                         <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
                       </Pressable>
