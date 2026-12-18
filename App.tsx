@@ -879,7 +879,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     if (canManage && (!entryAt || Number.isNaN(Date.parse(entryAt)))) throw new Error('La date d’entrée est invalide.');
     const plate = normalizePlate(form.plate ?? '');
     if (canManage && !/^[\p{L}\p{N}]{1,32}$/u.test(plate)) throw new Error('La plaque est invalide.');
-    const details = { keyNumber, aisle: form.aisle, makeModel: form.makeModel.trim() || null, loadingNote, ...(canManage && { plate, entryAt }) };
+    const makeModel = [form.makeModel.trim(), form.model.trim()].filter(Boolean).join(' · ') || null;
+    const details = { keyNumber, aisle: form.aisle, makeModel, loadingNote, ...(canManage && { plate, entryAt }) };
     if (cloud) {
       await saveCloudVisitDetails(cloud, id, details);
       setLoadAttempt((attempt) => attempt + 1);

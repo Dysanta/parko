@@ -14,7 +14,7 @@ const reservationVersionKey = registerStorageKey('@stationnement/exit-reservatio
 const releasePageSize = 25;
 let releaseWrite = Promise.resolve();
 
-export type SavedLoadingDocument = { document: LoadingNote; exitDocumentNumber: number | null };
+export type SavedLoadingDocument = { document: LoadingNote; exitDocumentNumber: number | null; updatedAt?: string };
 
 export function withLocalReleaseWrite<T>(write: () => Promise<T>) {
   if (typeof navigator !== 'undefined' && navigator.locks) {
@@ -129,12 +129,13 @@ export async function listLoadingDocuments(cloud?: CloudRegister): Promise<Saved
   const pageSize = 250;
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await cloud.client.from('parking_loading_documents')
-      .select('document,exit_document_number').eq('parking_id', cloud.parkingId)
+      .select('document,exit_document_number,updated_at').eq('parking_id', cloud.parkingId)
       .order('updated_at', { ascending: false }).range(offset, offset + pageSize - 1);
     checkLoadingDocumentRead(error);
     documents.push(...(data ?? []).map((row) => ({
       document: row.document as LoadingNote,
       exitDocumentNumber: row.exit_document_number as number | null,
+      updatedAt: row.updated_at as string,
     })));
     if ((data?.length ?? 0) < pageSize) return documents;
   }
@@ -159,7 +160,7 @@ export async function saveLoadingDocument(note: LoadingNote, cloud?: CloudRegist
     if (previous?.exitDocumentNumber && JSON.stringify(previous.document) !== JSON.stringify(note)) {
       throw new Error('Ce bon de chargement est déjà associé à un bon de sortie et ne peut plus être modifié.');
     }
-    const saved = { document: note, exitDocumentNumber: previous?.exitDocumentNumber ?? null };
+    const saved = { document: note, exitDocumentNumber: previous?.exitDocumentNumber ?? null, updatedAt: new Date().toISOString() };
     await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify([
       saved,
       ...documents.filter((item) => item.document.reference !== note.reference),
@@ -183,7 +184,7 @@ export async function markLoadingDocumentExitCreated(reference: string, number: 
     const documents = JSON.parse(stored) as SavedLoadingDocument[];
     await AsyncStorage.setItem(loadingDocumentKey, JSON.stringify(documents.map((item) =>
       item.document.reference === reference
-        ? { ...item, document: document ?? item.document, exitDocumentNumber: number }
+        ? { ...item, document: document ?? item.document, exitDocumentNumber: number, updatedAt: new Date().toISOString() }
         : item,
     )));
   });

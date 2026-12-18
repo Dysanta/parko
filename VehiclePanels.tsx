@@ -32,6 +32,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const selectedMake = catalog.find((make) => normalizeCatalogName(make.name) === normalizeCatalogName(value.makeModel));
   const normalizedModelQuery = normalizeCatalogName(modelQuery);
   const filteredModels = (selectedMake?.models ?? []).filter((model) => normalizeCatalogName(model).includes(normalizedModelQuery));
+  const exactModelExists = (selectedMake?.models ?? []).some((model) => normalizeCatalogName(model) === normalizedModelQuery);
 
   function selectMake(make: string) {
     onChange({ ...value, makeModel: make, model: '' });
@@ -131,22 +132,22 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
         <Pressable
             accessibilityRole="button"
             accessibilityLabel={value.model ? `Modèle : ${value.model}` : 'Choisir un modèle (facultatif)'}
-            accessibilityState={{ selected: !!value.model, disabled: disabled || !selectedMake }}
-            disabled={disabled || !selectedMake}
+            accessibilityState={{ selected: !!value.model, disabled }}
+            disabled={disabled}
             onPress={() => {
               setModelQuery('');
               setModelMenuOpen((open) => !open);
             }}
-            style={[styles.catalogSelect, (disabled || !selectedMake) && styles.disabled]}
+            style={[styles.catalogSelect, disabled && styles.disabled]}
           >
             <Text style={value.model ? styles.catalogSelectedText : styles.catalogPlaceholder}>
-              {value.model || (selectedMake ? 'Choisir un modèle (facultatif)' : 'Aucun modèle disponible pour cette marque')}
+              {value.model || (selectedMake ? 'Choisir ou saisir un modèle (facultatif)' : 'Saisir un modèle (facultatif)')}
             </Text>
             <Text style={styles.catalogChevron}>{modelMenuOpen ? '⌃' : '⌄'}</Text>
           </Pressable>
-        {modelMenuOpen && selectedMake && <View style={styles.catalogMenu}>
+        {modelMenuOpen && <View style={styles.catalogMenu}>
             <TextInput
-              accessibilityLabel={`Rechercher un modèle ${selectedMake.name}`}
+              accessibilityLabel={`Rechercher ou saisir un modèle${selectedMake ? ` ${selectedMake.name}` : ''}`}
               autoCapitalize="words"
               autoCorrect={false}
               editable={!disabled}
@@ -184,8 +185,18 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
                   <Text style={styles.catalogOptionText}>{model}</Text>
                 </Pressable>
               ))}
+              {modelQuery.trim() && !exactModelExists && (
+                <Pressable accessibilityRole="button" disabled={disabled}
+                  onPress={() => {
+                    onChange({ ...value, model: modelQuery.trim() });
+                    setModelMenuOpen(false);
+                    setModelQuery('');
+                  }} style={styles.catalogOption}>
+                  <Text style={styles.catalogOptionText}>Ajouter « {modelQuery.trim()} »</Text>
+                </Pressable>
+              )}
               {filteredModels.length === 0 && (
-                <Text style={styles.catalogHint}>Aucun modèle correspondant.</Text>
+                !modelQuery.trim() && <Text style={styles.catalogHint}>Aucun modèle dans le catalogue pour cette marque.</Text>
               )}
             </ScrollView>
           </View>}
@@ -258,7 +269,7 @@ export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }
         <EntryDateTimeControl value={entryDate} disabled={busy}
           onChange={(entryAt) => setValue({ ...value, entryAt })} />
       </>}
-      <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote />
+      <VehicleDetailsFields value={value} onChange={setValue} disabled={busy || !!removal} includeNote includeModel />
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       <Choice label="Enregistrer la fiche" disabled={busy || !!removal} selected onPress={() => void run(async () => {
         await onSave(value);

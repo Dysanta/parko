@@ -297,7 +297,7 @@ export function LoadingNotePanel({ vehicles, cloud, lookup, canConfirm, canManag
           <Choice label={busy ? 'Traitement en cours…' : 'Importer une lettre de voiture PDF'}
             onPress={() => void run(loadLetter)} disabled={busy} />
           <Choice label="Saisir un bon manuellement" onPress={startManual} disabled={busy} />
-          <SavedLoadingDocuments cloud={cloud} disabled={busy} refresh={savedLoadingRevision}
+          <SavedLoadingDocuments cloud={cloud} visits={visits} disabled={busy} refresh={savedLoadingRevision}
             onOpen={(saved) => void run(async () => {
               const savedRelease = saved.exitDocumentNumber === null ? undefined
                 : await readReleaseDocument(saved.exitDocumentNumber, cloud);
@@ -526,8 +526,9 @@ function SavedReleases({ cloud, visits, disabled, onOpen }: {
   );
 }
 
-function SavedLoadingDocuments({ cloud, disabled, refresh, onOpen }: {
-  cloud?: CloudRegister; disabled: boolean; refresh: number; onOpen: (document: SavedLoadingDocument) => void;
+function SavedLoadingDocuments({ cloud, visits, disabled, refresh, onOpen }: {
+  cloud?: CloudRegister; visits: ReadonlyMap<string, Vehicle>; disabled: boolean; refresh: number;
+  onOpen: (document: SavedLoadingDocument) => void;
 }) {
   const [documents, setDocuments] = useState<SavedLoadingDocument[]>([]);
   const [loading, setLoading] = useState(true);
@@ -548,10 +549,26 @@ function SavedLoadingDocuments({ cloud, disabled, refresh, onOpen }: {
     return () => { active = false; };
   }, [cloud, refresh, attempt]);
 
+  const completedByReference = useMemo(() => {
+    const completed = new Map<string, Set<string>>();
+    for (const visit of visits.values()) {
+      if (!visit.exitAt || !visit.loadingNote) continue;
+      const plates = completed.get(visit.loadingNote) ?? new Set<string>();
+      plates.add(visit.plate);
+      completed.set(visit.loadingNote, plates);
+    }
+    return completed;
+  }, [visits]);
+  const pendingDocuments = useMemo(() => documents.filter((saved) => saved.exitDocumentNumber === null ||
+    !saved.document.vehicles.every(({ plate }) => completedByReference.get(saved.document.reference)?.has(plate)))
+    .sort((left, right) => Date.parse(right.updatedAt ?? `${right.document.pickupDate}T00:00:00.000Z`) -
+      Date.parse(left.updatedAt ?? `${left.document.pickupDate}T00:00:00.000Z`) ||
+      right.document.reference.localeCompare(left.document.reference)), [documents, completedByReference]);
+
   return (
     <>
       <Text style={styles.heading}>Bons de chargement enregistrés</Text>
-      {documents.map((saved) => (
+      {pendingDocuments.map((saved) => (
         <Choice key={saved.document.reference}
           label={`${saved.document.reference} · ${saved.document.lot}\n${saved.document.vehicles.length} véhicule(s) · ${saved.exitDocumentNumber === null
             ? 'Bon de sortie à créer' : `Bon de sortie n° ${formatReleaseNumber(saved.exitDocumentNumber)} généré`}`}
@@ -566,8 +583,8 @@ function SavedLoadingDocuments({ cloud, disabled, refresh, onOpen }: {
             setAttempt((value) => value + 1);
           }} />
         </>
-      ) : !loading && documents.length === 0 ? (
-        <Text style={styles.detail}>Aucun bon de chargement enregistré.</Text>
+      ) : !loading && pendingDocuments.length === 0 ? (
+        <Text style={styles.detail}>Aucun bon de chargement en attente d’enlèvement.</Text>
       ) : null}
     </>
   );
