@@ -13,6 +13,7 @@ sql_paths = ["./seed.sql"]
 
 [auth]
 site_url = "http://localhost:8081"
+additional_redirect_urls = ["http://localhost:8081/", "parko://"]
 enable_signup = false
 
 [auth.mfa.totp]

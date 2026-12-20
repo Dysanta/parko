@@ -10,6 +10,8 @@ Appliquer les migrations dans `supabase/migrations` dans l’ordre, puis configu
 
 Les profils EAS `preview` et `production` exigent cette configuration. Pour un export Web partagé, définir aussi `EXPO_PUBLIC_REQUIRE_SHARED_REGISTER=true` avant de lancer `npx expo export --platform web`. Héberger le dossier `dist` en HTTPS. Sur iPhone, le site peut être ajouté à l’écran d’accueil depuis Safari.
 
+La connexion propose la réinitialisation du mot de passe par courriel et le profil permet de le changer après connexion. Dans **Authentication → URL Configuration** de chaque projet Supabase hébergé, ajoute `parko://` aux **Redirect URLs** et vérifie que l’URL du site Web utilisé est autorisée. Configure un fournisseur SMTP pour l’envoi des courriels en production. Le schéma `parko://` est également autorisé dans `supabase/config.toml` pour le développement local.
+
 Le profil EAS `preview` produit un APK Android pour la distribution interne. La distribution native ad hoc sur iPhone nécessite une adhésion Apple Developer.
 
 ## Vérifications locales

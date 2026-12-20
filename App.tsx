@@ -4,6 +4,7 @@ import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
+import * as ExpoLinking from 'expo-linking';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -165,11 +166,17 @@ export default function App() {
 }
 
 function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
+  type PasswordMode = 'login' | 'request' | 'sent' | 'reset' | 'complete';
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordMode, setPasswordMode] = useState<PasswordMode>('login');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const recoveryLink = ExpoLinking.useLinkingURL();
+  const handledRecoveryLink = useRef<string | null>(null);
   const { auth } = cloud.client;
   const expireSession = useCallback(() => {
     setSession(null);
@@ -185,8 +192,9 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
   const idle = useIdleSession(session, cloud.parkingId, expireSession);
 
   useEffect(() => {
-    const { data: { subscription } } = auth.onAuthStateChange((_event, nextSession) => {
+    const { data: { subscription } } = auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
+      if (event === 'PASSWORD_RECOVERY') setPasswordMode('reset');
     });
     const appStateSubscription = Platform.OS === 'web' ? null : AppState.addEventListener(
       'change',
@@ -202,6 +210,41 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
       if (Platform.OS !== 'web') void auth.stopAutoRefresh();
     };
   }, [auth]);
+
+  useEffect(() => {
+    if (!recoveryLink || handledRecoveryLink.current === recoveryLink) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(recoveryLink);
+    } catch {
+      return;
+    }
+    const query = parsed.searchParams;
+    const fragment = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+    const type = fragment.get('type') ?? query.get('type');
+    const recoveryError = fragment.get('error_description') ?? query.get('error_description') ??
+      fragment.get('error_code') ?? query.get('error_code');
+    if (type !== 'recovery' && !recoveryError) return;
+    handledRecoveryLink.current = recoveryLink;
+    setPasswordMode('reset');
+    setError(null);
+    if (recoveryError) {
+      setError('Ce lien de réinitialisation a expiré ou n’est plus valide. Demande un nouveau courriel.');
+      return;
+    }
+    const accessToken = fragment.get('access_token') ?? query.get('access_token');
+    const refreshToken = fragment.get('refresh_token') ?? query.get('refresh_token');
+    if (!accessToken || !refreshToken) {
+      setError('Le lien de réinitialisation est incomplet ou expiré. Demande un nouveau courriel.');
+      return;
+    }
+    void auth.setSession({ access_token: accessToken, refresh_token: refreshToken }).then(({ error: sessionError }) => {
+      if (sessionError) throw sessionError;
+      router.replace('/');
+    }).catch((problem: unknown) => {
+      setError(getErrorMessage(problem));
+    });
+  }, [auth, recoveryLink]);
 
   async function signIn() {
     if (busy || !email.trim() || !password) return;
@@ -219,6 +262,67 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
     }
   }
 
+  async function sendPasswordRecovery() {
+    if (busy || !email.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (Platform.OS !== 'web') await checkSecureAuthStorage();
+      const redirectTo = Platform.OS === 'web'
+        ? new URL('/', window.location.origin).toString()
+        : ExpoLinking.createURL('/');
+      const { error: recoveryError } = await auth.resetPasswordForEmail(email.trim(), { redirectTo });
+      if (recoveryError) throw recoveryError;
+      setPasswordMode('sent');
+    } catch (problem) {
+      setError(getErrorMessage(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveNewPassword() {
+    if (busy) return;
+    if (newPassword.length < 8) {
+      setError('Le nouveau mot de passe doit contenir au moins 8 caractères.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('Les deux mots de passe ne correspondent pas.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const { error: updateError } = await auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordMode('complete');
+    } catch (problem) {
+      setError(getErrorMessage(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function returnToSignIn() {
+    if (session) {
+      const { error: signOutError } = await auth.signOut({ scope: 'local' });
+      if (signOutError) {
+        setError(getErrorMessage(signOutError));
+        return;
+      }
+    }
+    setPasswordMode('login');
+    setError(null);
+    setPassword('');
+  }
+
+  const submitDisabled = busy || (passwordMode === 'login' && (!email.trim() || !password)) ||
+    (passwordMode === 'request' && !email.trim()) ||
+    (passwordMode === 'reset' && (!newPassword || !confirmPassword));
+
   async function signOut() {
     try {
       const result = await auth.signOut({ scope: 'local' });
@@ -231,7 +335,7 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
     }
   }
 
-  if (session && idle.ready) {
+  if (session && idle.ready && passwordMode === 'login') {
     return <SessionActivity.Provider value={idle.recordActivity}>
       <AuthenticatedParking key={session.user.id} user={session.user} cloud={cloud} onSignOut={() => void signOut()} />
     </SessionActivity.Provider>;
@@ -243,51 +347,65 @@ function CloudSignIn({ cloud }: { cloud: CloudRegister }) {
         <ScrollView contentContainerStyle={styles.signIn} keyboardShouldPersistTaps="handled">
           <View style={styles.authCard}>
             <ParkBrand large />
-            {session !== null ? <ActivityIndicator color={COLORS.ink} /> : (
+            {session === undefined || (session && !idle.ready) ? <ActivityIndicator color={COLORS.ink} /> : (
               <>
-                <Text style={styles.modalTitle}>Connexion agent</Text>
-                <Text style={styles.modalSubtitle}>Accès sécurisé à l’espace Parko</Text>
-                {Platform.OS === 'web' && (
+                <Text style={styles.modalTitle}>{passwordMode === 'login' ? 'Connexion agent'
+                  : passwordMode === 'request' ? 'Mot de passe oublié'
+                    : passwordMode === 'reset' ? 'Nouveau mot de passe'
+                      : passwordMode === 'complete' ? 'Mot de passe modifié' : 'Vérifie ta boîte e-mail'}</Text>
+                <Text style={styles.modalSubtitle}>{passwordMode === 'login' ? 'Accès sécurisé à l’espace Parko'
+                  : passwordMode === 'request' ? 'Nous enverrons un lien sécurisé à l’adresse associée au compte.'
+                    : passwordMode === 'reset' ? 'Choisis un nouveau mot de passe pour ton compte Parko.'
+                      : passwordMode === 'complete' ? 'Ton nouveau mot de passe est enregistré.'
+                        : `Si un compte correspond à ${email.trim()}, un lien de réinitialisation lui a été envoyé.`}</Text>
+                {passwordMode === 'login' && Platform.OS === 'web' && (
                   <Text style={styles.modalSubtitle}>
                     Pour protéger ce navigateur, la session n’est pas mémorisée. Une reconnexion sera nécessaire après rechargement.
                   </Text>
                 )}
-                <Text style={styles.inputLabel}>ADRESSE E-MAIL</Text>
-                <TextInput
-                  accessibilityLabel="Adresse e-mail"
-                  autoCapitalize="none"
-                  autoComplete="email"
-                  keyboardType="email-address"
-                  onChangeText={setEmail}
-                  placeholder="Adresse e-mail"
-                  placeholderTextColor={COLORS.muted}
-                  style={styles.plateResult}
-                  value={email}
-                />
-                <Text style={styles.inputLabel}>MOT DE PASSE</Text>
-                <TextInput
-                  accessibilityLabel="Mot de passe"
-                  autoComplete="current-password"
-                  onChangeText={setPassword}
-                  onSubmitEditing={() => void signIn()}
-                  placeholder="Mot de passe"
-                  placeholderTextColor={COLORS.muted}
-                  secureTextEntry
-                  style={styles.plateResult}
-                  value={password}
-                />
+                {(passwordMode === 'login' || passwordMode === 'request') && <>
+                  <Text style={styles.inputLabel}>ADRESSE E-MAIL</Text>
+                  <TextInput accessibilityLabel="Adresse e-mail" autoCapitalize="none" autoComplete="email"
+                    keyboardType="email-address" onChangeText={setEmail} placeholder="Adresse e-mail"
+                    placeholderTextColor={COLORS.muted} style={styles.plateResult} value={email} />
+                </>}
+                {passwordMode === 'login' && <>
+                  <Text style={styles.inputLabel}>MOT DE PASSE</Text>
+                  <TextInput accessibilityLabel="Mot de passe" autoComplete="current-password"
+                    onChangeText={setPassword} onSubmitEditing={() => void signIn()} placeholder="Mot de passe"
+                    placeholderTextColor={COLORS.muted} secureTextEntry style={styles.plateResult} value={password} />
+                </>}
+                {passwordMode === 'reset' && <>
+                  <Text style={styles.inputLabel}>NOUVEAU MOT DE PASSE</Text>
+                  <TextInput accessibilityLabel="Nouveau mot de passe" autoComplete="new-password"
+                    onChangeText={setNewPassword} onSubmitEditing={() => void saveNewPassword()}
+                    placeholder="8 caractères minimum" placeholderTextColor={COLORS.muted}
+                    secureTextEntry style={styles.plateResult} value={newPassword} />
+                  <Text style={styles.inputLabel}>CONFIRMER LE MOT DE PASSE</Text>
+                  <TextInput accessibilityLabel="Confirmer le mot de passe" autoComplete="new-password"
+                    onChangeText={setConfirmPassword} onSubmitEditing={() => void saveNewPassword()}
+                    placeholder="Saisir à nouveau le mot de passe" placeholderTextColor={COLORS.muted}
+                    secureTextEntry style={styles.plateResult} value={confirmPassword} />
+                </>}
                 {error && <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text>}
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy || !email.trim() || !password}
-                  onPress={() => void signIn()}
-                  style={({ pressed }) => [
-                    styles.submitButton,
-                    (pressed || busy || !email.trim() || !password) && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.submitButtonText}>{busy ? 'Connexion…' : 'Se connecter'}</Text>
-                </Pressable>
+                {passwordMode !== 'sent' && passwordMode !== 'complete' && <Pressable accessibilityRole="button"
+                  disabled={submitDisabled}
+                  onPress={() => void (passwordMode === 'login' ? signIn()
+                    : passwordMode === 'request' ? sendPasswordRecovery() : saveNewPassword())}
+                  style={({ pressed }) => [styles.submitButton, (pressed || submitDisabled) && styles.pressed]}>
+                  <Text style={styles.submitButtonText}>{busy ? 'Traitement…' : passwordMode === 'login' ? 'Se connecter'
+                    : passwordMode === 'request' ? 'Envoyer le lien'
+                      : 'Enregistrer le nouveau mot de passe'}</Text>
+                </Pressable>}
+                {passwordMode === 'login' && <Pressable accessibilityRole="button" disabled={busy}
+                  onPress={() => { setError(null); setPasswordMode('request'); }} style={styles.authLinkButton}>
+                  <Text style={styles.authLinkText}>Mot de passe oublié ?</Text>
+                </Pressable>}
+                {(passwordMode === 'request' || passwordMode === 'sent' || passwordMode === 'complete') &&
+                  <Pressable accessibilityRole="button" disabled={busy} onPress={() => void returnToSignIn()}
+                    style={styles.authLinkButton}>
+                    <Text style={styles.authLinkText}>{passwordMode === 'complete' ? 'Retour à la connexion' : 'Annuler'}</Text>
+                  </Pressable>}
               </>
             )}
           </View>
@@ -1240,7 +1358,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       </KeyboardViewport>
 
       {showProfile && profile && onSignOut && (
-        <ProfilePanel profile={profile} onClose={() => setShowProfile(false)} onSignOut={onSignOut}
+        <ProfilePanel profile={profile} cloud={cloud} onClose={() => setShowProfile(false)} onSignOut={onSignOut}
           onOpenAudit={cloud && canManage ? () => {
             setShowProfile(false);
             setShowDeletionAudit(true);
@@ -2154,6 +2272,8 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
+  authLinkButton: { alignSelf: 'center', padding: 10 },
+  authLinkText: { color: COLORS.orangeDark, fontSize: 13, fontWeight: '700' },
   pressed: {
     opacity: 0.76,
   },
