@@ -1,7 +1,14 @@
 import { normalizeReference, validKey } from './vehicleDetails';
 
 export type EntryPhotoKind = 'plate' | 'key';
-export type EntryPhoto = { uri: string; attempts: number; status: 'reading' | 'success' | 'unreadable' | 'manual' };
+export type EntryPhotoFailure = 'unavailable' | 'too-large' | 'connection' | 'access' | 'service' | 'invalid'
+  | 'no-plate' | 'low-confidence' | 'ambiguous';
+export type EntryPhoto = {
+  uri: string;
+  attempts: number;
+  status: 'reading' | 'success' | 'unreadable' | 'manual' | 'error';
+  failure?: EntryPhotoFailure;
+};
 export type EntryPhotos = Partial<Record<EntryPhotoKind, EntryPhoto>>;
 
 function normalizedText(text: string) {

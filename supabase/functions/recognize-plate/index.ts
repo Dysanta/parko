@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
+import { classifyPlateRecognitionResults } from '../_shared/plate-recognition-result.ts';
 
 const maxImageBytes = 3 * 1024 * 1024;
 const minimumConfidence = 0.8;
@@ -95,21 +96,5 @@ Deno.serve(async (request) => {
   } catch {
     return jsonResponse({ error: 'La réponse de lecture de plaque est invalide.' }, 502);
   }
-  if (!Array.isArray(results)) return jsonResponse({ plate: null, confidence: 0 });
-
-  const candidates = results.flatMap((result) => {
-    if (!result || typeof result !== 'object') return [];
-    const candidate = result as { plate?: unknown; score?: unknown };
-    const plate = typeof candidate.plate === 'string'
-      ? candidate.plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
-      : '';
-    const confidence = typeof candidate.score === 'number' ? candidate.score : 0;
-    return /^[A-Z0-9]{1,32}$/.test(plate) && confidence >= minimumConfidence
-      ? [{ plate, confidence }]
-      : [];
-  });
-  const uniquePlates = [...new Map(candidates.map((candidate) => [candidate.plate, candidate])).values()];
-  if (uniquePlates.length !== 1) return jsonResponse({ plate: null, confidence: 0 });
-
-  return jsonResponse(uniquePlates[0]);
+  return jsonResponse(classifyPlateRecognitionResults(results, minimumConfidence));
 });
