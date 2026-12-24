@@ -5,6 +5,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { recognizeText } from 'expo-ocr-kit';
 import { Platform } from 'react-native';
 import { cloudConfig } from './cloudRegister';
+import { photoDataUrlToBlob } from './photoBlob';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
 import { extractKeyNumber, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
@@ -228,7 +229,9 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind) {
     let blob: Blob;
     try {
       blob = Platform.OS === 'web'
-        ? await fetch(photoUri).then(async (response) => {
+        ? photoUri.startsWith('data:')
+          ? photoDataUrlToBlob(photoUri)
+          : await fetch(photoUri).then(async (response) => {
             if (!response.ok) throw new Error('Photo inaccessible');
             return response.blob();
           })
@@ -236,6 +239,7 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind) {
     } catch {
       throw new EntryPhotoReadError('invalid', 'La photo temporaire est inaccessible. Reprends-la ou saisis la plaque manuellement.');
     }
+    if (!blob.type.startsWith('image/')) throw new EntryPhotoReadError('invalid', 'Le fichier temporaire n’est pas une image valide. Reprends la photo.');
     if (blob.size === 0) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
     if (blob.size > MAX_ENTRY_PHOTO_BYTES) throw new EntryPhotoReadError('too-large', 'La photo dépasse la limite de 3 Mo. Reprends-la en cadrant plus près la plaque.');
 
