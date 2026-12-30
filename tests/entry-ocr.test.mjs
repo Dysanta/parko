@@ -4,12 +4,16 @@ import { test } from 'node:test';
 import ts from 'typescript';
 
 function load(name) {
+  if (name.endsWith('.json')) {
+    return JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
+  }
   const source = readFileSync(new URL(`../${name}.ts`, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const exports = {};
-  new Function('require', 'exports', outputText)(load, exports);
+  const requireSource = (dependency) => load(dependency.replace(/^\.\//, ''));
+  new Function('require', 'exports', outputText)(requireSource, exports);
   return exports;
 }
 
