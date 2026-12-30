@@ -481,6 +481,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const selectedTab = tab === 'vehicles' || (canManage && tab === 'finance') ? tab : 'parking';
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [filter, setFilter] = useState<VehicleFilter>('active');
+  const [aisleFilter, setAisleFilter] = useState<string | null>(null);
   const [plateSearchInput, setPlateSearchInput] = useState('');
   const [keySearchInput, setKeySearchInput] = useState('');
   const [bonFilterSearch, setBonFilterSearch] = useState('');
@@ -666,8 +667,9 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     bonVisitIds?.has(vehicle.id) || bonReferences?.has(normalizeReference(vehicle.loadingNote ?? '')),
   ) : filter === 'active' ? activeVehicles : historyVehicles;
   const visibleVehicles = vehiclesForFilter.filter((vehicle) =>
-    (!plateSearch && !keySearch) || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
-    (!!keySearch && normalizeReference(vehicle.keyNumber ?? '').includes(keySearch)),
+    (bonFilter || filter !== 'active' || !aisleFilter || vehicle.aisle === aisleFilter) &&
+    ((!plateSearch && !keySearch) || (!!plateSearch && vehicle.plate.includes(plateSearch)) ||
+      (!!keySearch && normalizeReference(vehicle.keyNumber ?? '').includes(keySearch))),
   );
   const canEdit = !isLoading && !isRecoveringCamera && loadError === null;
   const billingVisit = vehicles.find((vehicle) => vehicle.id === billingVisitId);
@@ -1337,6 +1339,28 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                     onPress={() => setFilter('history')}
                   />
                 </View>}
+                {!bonFilter && filter === 'active' && (
+                  <View>
+                    <Text style={styles.aisleFilterLabel}>Filtrer par allée</Text>
+                    <View style={styles.filterBar}>
+                      <FilterButton
+                        label="Toutes"
+                        count={activeVehicles.length}
+                        selected={aisleFilter === null}
+                        onPress={() => setAisleFilter(null)}
+                      />
+                      {['A', 'B', 'C'].map((aisle) => (
+                        <FilterButton
+                          key={aisle}
+                          label={aisle}
+                          count={activeVehicles.filter((vehicle) => vehicle.aisle === aisle).length}
+                          selected={aisleFilter === aisle}
+                          onPress={() => setAisleFilter(aisle)}
+                        />
+                      ))}
+                    </View>
+                  </View>
+                )}
 
                 {isLoading ? (
                   <View style={styles.loadingState}>
@@ -1349,16 +1373,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                       <Text style={styles.emptyIconText}>{filter === 'active' ? 'P' : '↗'}</Text>
                     </View>
                     <Text style={styles.emptyTitle}>
-                      {bonFilter || plateSearch || keySearch ? 'Aucun véhicule trouvé' : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
+                      {bonFilter || plateSearch || keySearch ? 'Aucun véhicule trouvé' : aisleFilter && filter === 'active' ? `Aucun véhicule dans l’allée ${aisleFilter}` : filter === 'active' ? 'Parking vide pour le moment' : 'Pas encore d’historique'}
                     </Text>
                     <Text style={styles.emptyDescription}>
-                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : plateSearch || keySearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : filter === 'active'
+                      {bonFilter ? 'Aucun véhicule n’est associé à ce bon de chargement.' : plateSearch || keySearch ? 'Essaie avec une autre plaque ou un autre numéro de clé.' : aisleFilter && filter === 'active' ? `Aucun véhicule n’est actuellement affecté à l’allée ${aisleFilter}.` : filter === 'active'
                         ? loadError
                           ? 'Aucun véhicule présent ne peut être affiché.'
                           : 'Enregistrez une entrée pour commencer le suivi.'
                         : 'Les véhicules sortis apparaîtront ici.'}
                     </Text>
-                    {!bonFilter && filter === 'active' && canEdit && !plateSearch && !keySearch && (
+                    {!bonFilter && filter === 'active' && canEdit && !plateSearch && !keySearch && !aisleFilter && (
                       <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
                         <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
                       </Pressable>
@@ -1940,6 +1964,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     marginTop: 10,
     marginBottom: 14,
+  },
+  aisleFilterLabel: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '800',
+    marginTop: 2,
   },
   bonFilterLabel: {
     color: COLORS.muted,
