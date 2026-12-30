@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import type { DailyStorageOverride, ServiceKind, VisitBilling, VisitBillingOverride, VisitService } from './billing';
 import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
-import type { EntryPhotoKind } from './entryOcr';
+import type { StoredEntryPhotoKind } from './entryOcr';
 import { secureAuthStorage } from './secureAuthStorage';
 
 export type Vehicle = VehicleDetails & {
@@ -19,6 +19,7 @@ export type Vehicle = VehicleDetails & {
   exitTimeKnown?: boolean;
   billingTimeZone?: string | null;
   entryAgentId?: string | null;
+  entryAgentName?: string | null;
   exitAgentId?: string | null;
   hasPhoto?: boolean;
   expectsPhoto?: boolean;
@@ -39,7 +40,10 @@ type VisitRow = {
   entered_time_known: boolean;
   exited_time_known: boolean;
   billing_time_zone: string | null;
+  entered_by: string | null;
 };
+
+type EntryAgentNameRow = { visit_id: string; display_name: string };
 
 type BillingRow = {
   id: string;
@@ -73,7 +77,7 @@ export async function readCloudAccess({ client, parkingId }: CloudRegister, sign
 
 const bucket = 'parko-plates';
 
-export function entryPhotoPath(parkingId: string, id: string, kind: EntryPhotoKind) {
+export function entryPhotoPath(parkingId: string, id: string, kind: StoredEntryPhotoKind) {
   return `${parkingId}/${id}${kind === 'key' ? '-key' : ''}`;
 }
 const projectUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
@@ -130,7 +134,7 @@ export async function readCloudRegister(
   const pageSize = 250;
   for (let offset = 0; ; offset += pageSize) {
     const page = await client.from('parking_visits')
-      .select('id,plate,entered_at,exited_at,expects_photo,expects_key_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known,billing_time_zone')
+      .select('id,plate,entered_at,exited_at,expects_photo,expects_key_photo,key_number,aisle,make_model,loading_note,entered_time_known,exited_time_known,billing_time_zone,entered_by')
       .eq('parking_id', parkingId)
       .order('entered_at', { ascending: false })
       .order('id', { ascending: false })
@@ -142,6 +146,17 @@ export async function readCloudRegister(
     if (page.error) throw new Error(page.error.message);
     visits.push(...page.data);
     if (page.data.length < pageSize) break;
+  }
+
+  const agentNamesResult = await client.rpc('read_parking_entry_agent_names', { target_parking: parkingId })
+    .abortSignal(signal);
+  const agentNames = new Map<string, string>();
+  if (!agentNamesResult.error) {
+    for (const { visit_id, display_name } of (agentNamesResult.data as EntryAgentNameRow[] ?? [])) {
+      agentNames.set(visit_id, display_name);
+    }
+  } else if (!['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
+    throw new Error(agentNamesResult.error.message);
   }
 
   const now = Date.now();
@@ -176,6 +191,8 @@ export async function readCloudRegister(
     entryTimeKnown: visit.entered_time_known,
     exitTimeKnown: visit.exited_time_known,
     billingTimeZone: visit.billing_time_zone,
+    entryAgentId: visit.entered_by,
+    entryAgentName: agentNames.get(visit.id) ?? 'Utilisateur Parko',
     expectsPhoto: visit.expects_photo,
     expectsKeyPhoto: visit.expects_key_photo,
     photoUri: visit.expects_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'plate'))?.uri ?? null : null,
@@ -317,7 +334,7 @@ export async function deleteCloudEntry({ client, parkingId }: CloudRegister, id:
   if (error) throw new Error(error.message);
 }
 
-export async function removeCloudEntryPhoto({ client, parkingId }: CloudRegister, id: string, kind: EntryPhotoKind) {
+export async function removeCloudEntryPhoto({ client, parkingId }: CloudRegister, id: string, kind: StoredEntryPhotoKind) {
   const params = { target_parking: parkingId, target_visit: id, photo_kind: kind };
   const { error: requestError } = await client.rpc('prepare_parking_entry_photo_deletion', params);
   if (requestError?.code === 'PGRST202') throw new Error('Applique la migration Supabase 014 pour supprimer une photo.');

@@ -8,7 +8,7 @@ import { cloudConfig } from './cloudRegister';
 import { photoDataUrlToBlob } from './photoBlob';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
-import { extractKeyNumber, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
+import { extractKeyNumber, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
 
 export const MAX_ENTRY_PHOTO_BYTES = 3 * 1024 * 1024;
 
@@ -20,6 +20,27 @@ export class EntryPhotoReadError extends Error {
 }
 
 export const CAMERA_DRAFT_KEY = registerStorageKey('@stationnement/camera-draft');
+
+type BrowserOcrWorker = import('tesseract.js').Worker;
+let browserKeyWorker: BrowserOcrWorker | null = null;
+let browserKeyWorkerPromise: Promise<BrowserOcrWorker> | null = null;
+
+async function readBrowserKeyNumber(photoUri: string) {
+  if (!browserKeyWorker && !browserKeyWorkerPromise) {
+    browserKeyWorkerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng'));
+  }
+  try {
+    browserKeyWorker ??= await browserKeyWorkerPromise!;
+  } catch (error) {
+    browserKeyWorkerPromise = null;
+    throw error;
+  }
+  await browserKeyWorker.setParameters({
+    tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-:# ',
+  });
+  const result = await browserKeyWorker.recognize(photoUri);
+  return extractKeyNumber(result.data.text);
+}
 
 export function captureWebCameraPhoto(kind: EntryPhotoKind) {
   if (Platform.OS !== 'web' || !navigator.mediaDevices?.getUserMedia) {
@@ -40,13 +61,15 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
       font: '600 16px system-ui, sans-serif',
     });
     const title = document.createElement('h2');
-    const itemLabel = kind === 'plate' ? 'la plaque' : 'le numéro de clé';
+    const itemLabel = kind === 'plate' ? 'la plaque' : kind === 'key' ? 'le numéro de clé' : 'la marque et le modèle';
     title.textContent = `Photographier ${itemLabel}`;
     Object.assign(title.style, { margin: '0 0 12px', fontSize: '20px' });
     const instruction = document.createElement('p');
     instruction.textContent = kind === 'plate'
       ? 'Rapproche-toi : la plaque doit remplir le cadre, être nette et sans reflet.'
-      : `Place ${itemLabel} dans le cadre, puis prends la photo.`;
+      : kind === 'vehicle'
+        ? 'Photographie le véhicule entier, de trois-quarts, avec une image nette et bien éclairée.'
+        : `Place ${itemLabel} dans le cadre, puis prends la photo.`;
     Object.assign(instruction.style, { margin: '0 0 14px', color: '#555', fontWeight: '400' });
     const video = document.createElement('video');
     video.autoplay = true;
@@ -217,64 +240,83 @@ export function discardTemporaryPhoto(photoUri: string | null) {
   }
 }
 
-export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind) {
-  if (kind === 'plate') {
-    if (!cloudConfig) {
-      throw new EntryPhotoReadError('unavailable', 'La lecture automatique est désactivée en mode hors ligne. Saisis la plaque manuellement ou reconnecte-toi au registre partagé.');
-    }
-    if (cloudConfig === 'invalid') {
-      throw new EntryPhotoReadError('unavailable', 'La configuration du registre partagé est invalide. La saisie manuelle reste disponible.');
-    }
-
-    let blob: Blob;
-    try {
-      blob = Platform.OS === 'web'
-        ? photoUri.startsWith('data:')
-          ? photoDataUrlToBlob(photoUri)
-          : await fetch(photoUri).then(async (response) => {
-            if (!response.ok) throw new Error('Photo inaccessible');
-            return response.blob();
-          })
-        : new Blob([await new File(photoUri).arrayBuffer()], { type: 'image/jpeg' });
-    } catch {
-      throw new EntryPhotoReadError('invalid', 'La photo temporaire est inaccessible. Reprends-la ou saisis la plaque manuellement.');
-    }
-    if (!blob.type.startsWith('image/')) throw new EntryPhotoReadError('invalid', 'Le fichier temporaire n’est pas une image valide. Reprends la photo.');
-    if (blob.size === 0) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
-    if (blob.size > MAX_ENTRY_PHOTO_BYTES) throw new EntryPhotoReadError('too-large', 'La photo dépasse la limite de 3 Mo. Reprends-la en cadrant plus près la plaque.');
-
-    const body = new FormData();
-    body.append('image', blob, 'plate.jpg');
-    body.append('parking_id', cloudConfig.parkingId);
-    const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body });
-    if (error) {
-      const status = error.context instanceof Response ? error.context.status : undefined;
-      if (status === 401 || status === 403) {
-        throw new EntryPhotoReadError('access', 'La session a expiré ou ce compte n’a pas accès au parking. Reconnecte-toi ou contacte un responsable.');
-      }
-      if (status === 413) throw new EntryPhotoReadError('too-large', 'Le serveur a refusé cette photo car elle dépasse la taille autorisée. Reprends-la en cadrant plus près.');
-      if (status === 404 || (status && status >= 500)) {
-        throw new EntryPhotoReadError('service', 'Le service de lecture est indisponible ou non déployé. Tu peux réessayer avec cette photo.');
-      }
-      throw new EntryPhotoReadError('connection', 'Impossible de joindre le service de lecture. Vérifie la connexion puis réessaie avec cette photo.');
-    }
-    const plate = data && typeof data.plate === 'string' ? data.plate : null;
-    if (data?.error) throw new EntryPhotoReadError('service', 'Le service de lecture a refusé la demande. Tu peux réessayer ou saisir la plaque manuellement.');
-    if (data?.reason === 'no-plate') throw new EntryPhotoReadError('no-plate', 'Aucune plaque n’a été détectée. Rapproche-toi et cadre une seule plaque bien de face.');
-    if (data?.reason === 'low-confidence') throw new EntryPhotoReadError('low-confidence', 'La plaque est visible, mais les caractères restent incertains. Rapproche-toi, stabilise le téléphone et évite les reflets.');
-    if (data?.reason === 'ambiguous') throw new EntryPhotoReadError('ambiguous', 'Plusieurs plaques sont détectées. Cadre uniquement le véhicule à enregistrer.');
-    if (data?.reason === 'invalid-response') throw new EntryPhotoReadError('service', 'Le service OCR a renvoyé une réponse invalide. Réessaie avec cette photo.');
-    if (plate === null && data?.reason === undefined) {
-      throw new EntryPhotoReadError('no-plate', 'Aucune plaque n’a été détectée. Rapproche-toi et cadre une seule plaque bien de face.');
-    }
-    if (plate !== null && !/^[A-Z0-9]{1,32}$/.test(plate)) {
-      throw new EntryPhotoReadError('invalid', 'Le service a renvoyé un résultat invalide. Tu peux réessayer ou saisir la plaque manuellement.');
-    }
-    return plate;
+export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Promise<string | null | VehicleRecognition> {
+  if (kind === 'key') {
+    if (Platform.OS === 'web') return readBrowserKeyNumber(photoUri);
+    const result = await recognizeText(photoUri);
+    return extractKeyNumber(result.text);
   }
 
-  const result = await recognizeText(photoUri);
-  return extractKeyNumber(result.text);
+  const label = kind === 'plate' ? 'la plaque' : 'la marque et le modèle';
+  if (!cloudConfig) {
+    throw new EntryPhotoReadError('unavailable', `La lecture automatique de ${label} est désactivée en mode hors ligne. Saisis les informations manuellement ou reconnecte-toi au registre partagé.`);
+  }
+  if (cloudConfig === 'invalid') {
+    throw new EntryPhotoReadError('unavailable', 'La configuration du registre partagé est invalide. La saisie manuelle reste disponible.');
+  }
+
+  let blob: Blob;
+  try {
+    blob = Platform.OS === 'web'
+      ? photoUri.startsWith('data:')
+        ? photoDataUrlToBlob(photoUri)
+        : await fetch(photoUri).then(async (response) => {
+          if (!response.ok) throw new Error('Photo inaccessible');
+          return response.blob();
+        })
+      : new Blob([await new File(photoUri).arrayBuffer()], { type: 'image/jpeg' });
+  } catch {
+    throw new EntryPhotoReadError('invalid', `La photo temporaire est inaccessible. Reprends-la ou saisis ${label} manuellement.`);
+  }
+  if (!blob.type.startsWith('image/')) throw new EntryPhotoReadError('invalid', 'Le fichier temporaire n’est pas une image valide. Reprends la photo.');
+  if (blob.size === 0) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
+  if (blob.size > MAX_ENTRY_PHOTO_BYTES) throw new EntryPhotoReadError('too-large', 'La photo dépasse la limite de 3 Mo. Rapproche-toi du sujet et reprends-la.');
+
+  const body = new FormData();
+  body.append('image', blob, kind === 'vehicle' ? 'vehicle.jpg' : 'plate.jpg');
+  body.append('parking_id', cloudConfig.parkingId);
+  body.append('task', kind);
+  const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body });
+  if (error) {
+    const status = error.context instanceof Response ? error.context.status : undefined;
+    if (status === 401 || status === 403) {
+      throw new EntryPhotoReadError('access', 'La session a expiré ou ce compte n’a pas accès au parking. Reconnecte-toi ou contacte un responsable.');
+    }
+    if (status === 413) throw new EntryPhotoReadError('too-large', 'Le serveur a refusé cette photo car elle dépasse la taille autorisée. Reprends-la.');
+    if (status === 404 || (status && status >= 500)) {
+      throw new EntryPhotoReadError('service', `Le service de lecture de ${label} est indisponible ou non déployé. Tu peux réessayer avec cette photo.`);
+    }
+    throw new EntryPhotoReadError('connection', 'Impossible de joindre le service de lecture. Vérifie le réseau puis réessaie avec cette photo.');
+  }
+  const plate = data && typeof data.plate === 'string' ? data.plate : null;
+  if (kind === 'vehicle') {
+    if (data?.reason === 'model-unavailable') {
+      throw new EntryPhotoReadError('model-unavailable', 'La lecture de marque et modèle n’est pas activée pour le service. Saisis les informations manuellement.');
+    }
+    if (data?.reason === 'no-vehicle') throw new EntryPhotoReadError('no-vehicle', 'Aucun véhicule n’a été reconnu. Photographie le véhicule entier, de trois-quarts, avec plus de lumière.');
+    if (data?.reason === 'low-confidence') throw new EntryPhotoReadError('low-confidence', 'La marque ou le modèle reste incertain. Reprends une photo nette du véhicule entier.');
+    if (data?.reason === 'ambiguous') throw new EntryPhotoReadError('ambiguous', 'Plusieurs véhicules ont été reconnus. Cadre un seul véhicule.');
+    if (data?.reason === 'invalid-response') throw new EntryPhotoReadError('service', 'Le service a renvoyé un résultat invalide. Réessaie ou saisis les informations manuellement.');
+    const makeModel = typeof data?.makeModel === 'string' ? data.makeModel.trim() : '';
+    const model = typeof data?.model === 'string' ? data.model.trim() : null;
+    if (!makeModel || makeModel.length > 80 || (model && model.length > 80)) {
+      throw new EntryPhotoReadError('no-vehicle', 'La marque et le modèle n’ont pas été reconnus. Saisis-les manuellement.');
+    }
+    return { makeModel, model };
+  }
+
+  if (data?.error) throw new EntryPhotoReadError('service', 'Le service de lecture a refusé la demande. Tu peux réessayer ou saisir la plaque manuellement.');
+  if (data?.reason === 'no-plate') throw new EntryPhotoReadError('no-plate', 'Aucune plaque n’a été détectée. Rapproche-toi et cadre une seule plaque bien de face.');
+  if (data?.reason === 'low-confidence') throw new EntryPhotoReadError('low-confidence', 'La plaque est visible, mais les caractères restent incertains. Rapproche-toi, stabilise le téléphone et évite les reflets.');
+  if (data?.reason === 'ambiguous') throw new EntryPhotoReadError('ambiguous', 'Plusieurs plaques sont détectées. Cadre uniquement le véhicule à enregistrer.');
+  if (data?.reason === 'invalid-response') throw new EntryPhotoReadError('service', 'Le service OCR a renvoyé une réponse invalide. Réessaie avec cette photo.');
+  if (plate === null && data?.reason === undefined) {
+    throw new EntryPhotoReadError('no-plate', 'Aucune plaque n’a été détectée. Rapproche-toi et cadre une seule plaque bien de face.');
+  }
+  if (plate !== null && !/^[A-Z0-9]{1,32}$/.test(plate)) {
+    throw new EntryPhotoReadError('invalid', 'Le service a renvoyé un résultat invalide. Tu peux réessayer ou saisir la plaque manuellement.');
+  }
+  return plate;
 }
 
 export async function recoverCameraDraft() {
@@ -289,7 +331,7 @@ export async function recoverCameraDraft() {
   return {
     previousPlate: typeof saved === 'string' ? saved : saved.plate,
     details: typeof saved === 'string' ? detailsForm() : detailsForm(saved.details),
-    kind: saved?.kind === 'key' ? 'key' as const : 'plate' as const,
+    kind: saved?.kind === 'key' ? 'key' as const : saved?.kind === 'vehicle' ? 'vehicle' as const : 'plate' as const,
     attempts: Number.isInteger(saved?.attempts) ? Math.min(99, Math.max(1, saved.attempts)) : 1,
     photos: (saved?.photos ?? {}) as EntryPhotos,
     photoUri: await preparePhoto(asset),

@@ -7,13 +7,13 @@ import { exportExitReport } from './billingDocument';
 import type { Vehicle } from './cloudRegister';
 import { AISLES, detailsForm, VEHICLE_MAKES, type DetailsForm } from './vehicleDetails';
 import { COLORS } from './theme';
-import type { EntryPhotoKind } from './entryOcr';
+import type { StoredEntryPhotoKind } from './entryOcr';
 import { VEHICLE_CATALOG } from './vehicleCatalog';
 import { EntryDateTimeControl } from './EntryDateTimeControl';
 
-export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions }: {
+export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions, makeModelActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
-  keyInput?: Ref<ComponentRef<typeof TextInput>>; keyActions?: ReactNode;
+  keyInput?: Ref<ComponentRef<typeof TextInput>>; keyActions?: ReactNode; makeModelActions?: ReactNode;
 }) {
   const [makeMenuOpen, setMakeMenuOpen] = useState(false);
   const [makeQuery, setMakeQuery] = useState('');
@@ -127,6 +127,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
           )}
         </View>
       )}
+      {includeModel && makeModelActions}
       {includeModel && value.makeModel.trim() ? <>
         <Text style={styles.label}>Modèle (facultatif)</Text>
         <Pressable
@@ -233,12 +234,12 @@ function LoadingNoteInput({ value, editable, onChange }: {
 
 export function EditVehiclePanel({ visit, onSave, onRemove, onClose, canManage }: {
   visit: Vehicle; onSave: (details: DetailsForm) => Promise<void>;
-  onRemove?: (action: 'entry' | EntryPhotoKind) => Promise<void>; onClose: () => void; canManage: boolean;
+  onRemove?: (action: 'entry' | StoredEntryPhotoKind) => Promise<void>; onClose: () => void; canManage: boolean;
 }) {
   const [value, setValue] = useState(() => detailsForm(visit));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [removal, setRemoval] = useState<'entry' | EntryPhotoKind | null>(null);
+  const [removal, setRemoval] = useState<'entry' | StoredEntryPhotoKind | null>(null);
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const working = useRef(false);
   const entryDate = value.entryAt ?? visit.entryAt;

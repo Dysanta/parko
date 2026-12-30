@@ -8,14 +8,20 @@ export function lockCloudflareHeaders(directory, projectRef) {
   const origin = `https://${projectRef}.supabase.co`;
   const imageDirectives = headers.match(/img-src [^;]+;/g) ?? [];
   const connectionDirectives = headers.match(/connect-src [^;]+;/g) ?? [];
-  if (imageDirectives.length !== 1 || connectionDirectives.length !== 1) {
-    throw new Error('CSP invalide : il faut une directive img-src et une directive connect-src.');
+  const scriptDirectives = headers.match(/script-src [^;]+;/g) ?? [];
+  const workerDirectives = headers.match(/worker-src [^;]+;/g) ?? [];
+  if (imageDirectives.length !== 1 || connectionDirectives.length !== 1
+    || scriptDirectives.length !== 1 || workerDirectives.length !== 1) {
+    throw new Error('CSP invalide : il faut des directives img-src, script-src, worker-src et connect-src.');
   }
   const strictHeaders = headers
     .replace(/img-src [^;]+;/, `img-src 'self' data: blob: ${origin};`)
-    .replace(/connect-src [^;]+;/, `connect-src 'self' ${origin} wss://${projectRef}.supabase.co;`);
-  if (/https:\/\/\*\.supabase\.co|wss:\/\/\*\.supabase\.co|cdn\.jsdelivr\.net/.test(strictHeaders)) {
-    throw new Error('CSP refusée : une destination réseau trop large subsiste.');
+    .replace(/script-src ([^;]+);/, (_directive, sources) =>
+      `script-src ${sources.includes('https://cdn.jsdelivr.net') ? sources : `${sources} https://cdn.jsdelivr.net`};`)
+    .replace(/worker-src [^;]+;/, "worker-src 'self' blob:;")
+    .replace(/connect-src [^;]+;/, `connect-src 'self' ${origin} https://cdn.jsdelivr.net wss://${projectRef}.supabase.co;`);
+  if (/https:\/\/\*\.supabase\.co|wss:\/\/\*\.supabase\.co/.test(strictHeaders)) {
+    throw new Error('CSP refusée : une destination Supabase trop large subsiste.');
   }
   writeFileSync(headersPath, strictHeaders);
 }

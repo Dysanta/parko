@@ -1,8 +1,9 @@
 import { normalizeReference, validKey } from './vehicleDetails';
 
-export type EntryPhotoKind = 'plate' | 'key';
+export type EntryPhotoKind = 'plate' | 'key' | 'vehicle';
+export type StoredEntryPhotoKind = 'plate' | 'key';
 export type EntryPhotoFailure = 'unavailable' | 'too-large' | 'connection' | 'access' | 'service' | 'invalid'
-  | 'no-plate' | 'low-confidence' | 'ambiguous';
+  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'model-unavailable';
 export type EntryPhoto = {
   uri: string;
   attempts: number;
@@ -10,6 +11,8 @@ export type EntryPhoto = {
   failure?: EntryPhotoFailure;
 };
 export type EntryPhotos = Partial<Record<EntryPhotoKind, EntryPhoto>>;
+
+export type VehicleRecognition = { makeModel: string; model: string | null };
 
 function normalizedText(text: string) {
   return text.normalize('NFKC').toUpperCase().normalize('NFD')
