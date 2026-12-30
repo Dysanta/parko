@@ -8,7 +8,7 @@ import { cloudConfig } from './cloudRegister';
 import { photoDataUrlToBlob } from './photoBlob';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
-import { extractKeyNumber, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
+import { extractKeyNumber, extractVehicleMakeModel, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
 
 export const MAX_ENTRY_PHOTO_BYTES = 3 * 1024 * 1024;
 
@@ -25,7 +25,7 @@ type BrowserOcrWorker = import('tesseract.js').Worker;
 let browserKeyWorker: BrowserOcrWorker | null = null;
 let browserKeyWorkerPromise: Promise<BrowserOcrWorker> | null = null;
 
-async function readBrowserKeyNumber(photoUri: string) {
+async function readBrowserImageText(photoUri: string) {
   if (!browserKeyWorker && !browserKeyWorkerPromise) {
     browserKeyWorkerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng'));
   }
@@ -39,7 +39,7 @@ async function readBrowserKeyNumber(photoUri: string) {
     tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-:# ',
   });
   const result = await browserKeyWorker.recognize(photoUri);
-  return extractKeyNumber(result.data.text);
+  return result.data.text;
 }
 
 export function captureWebCameraPhoto(kind: EntryPhotoKind) {
@@ -61,7 +61,9 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
       font: '600 16px system-ui, sans-serif',
     });
     const title = document.createElement('h2');
-    const itemLabel = kind === 'plate' ? 'la plaque' : kind === 'key' ? 'le numéro de clé' : 'la marque et le modèle';
+    const itemLabel = kind === 'plate' ? 'la plaque'
+      : kind === 'key' ? 'le numéro de clé'
+        : kind === 'vehicle' ? 'le véhicule entier' : 'le logo ou badge';
     title.textContent = `Photographier ${itemLabel}`;
     Object.assign(title.style, { margin: '0 0 12px', fontSize: '20px' });
     const instruction = document.createElement('p');
@@ -69,7 +71,9 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
       ? 'Rapproche-toi : la plaque doit remplir le cadre, être nette et sans reflet.'
       : kind === 'vehicle'
         ? 'Photographie le véhicule entier, de trois-quarts, avec une image nette et bien éclairée.'
-        : `Place ${itemLabel} dans le cadre, puis prends la photo.`;
+        : kind === 'vehicle-badge'
+          ? 'Cadre de près le logo ou le badge où la marque et le modèle sont inscrits. Garde le texte net et lisible.'
+          : `Place ${itemLabel} dans le cadre, puis prends la photo.`;
     Object.assign(instruction.style, { margin: '0 0 14px', color: '#555', fontWeight: '400' });
     const video = document.createElement('video');
     video.autoplay = true;
@@ -241,10 +245,16 @@ export function discardTemporaryPhoto(photoUri: string | null) {
 }
 
 export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Promise<string | null | VehicleRecognition> {
-  if (kind === 'key') {
-    if (Platform.OS === 'web') return readBrowserKeyNumber(photoUri);
-    const result = await recognizeText(photoUri);
-    return extractKeyNumber(result.text);
+  if (kind === 'key' || kind === 'vehicle-badge') {
+    const text = Platform.OS === 'web'
+      ? await readBrowserImageText(photoUri)
+      : (await recognizeText(photoUri)).text;
+    if (kind === 'key') return extractKeyNumber(text);
+    const recognized = extractVehicleMakeModel(text);
+    if (!recognized) {
+      throw new EntryPhotoReadError('no-badge-text', 'Aucune marque ou modèle lisible dans le logo ou le badge. Rapproche-toi du texte ou photographie le véhicule entier.');
+    }
+    return recognized;
   }
 
   const label = kind === 'plate' ? 'la plaque' : 'la marque et le modèle';
@@ -331,7 +341,9 @@ export async function recoverCameraDraft() {
   return {
     previousPlate: typeof saved === 'string' ? saved : saved.plate,
     details: typeof saved === 'string' ? detailsForm() : detailsForm(saved.details),
-    kind: saved?.kind === 'key' ? 'key' as const : saved?.kind === 'vehicle' ? 'vehicle' as const : 'plate' as const,
+    kind: saved?.kind === 'key' ? 'key' as const
+      : saved?.kind === 'vehicle' ? 'vehicle' as const
+        : saved?.kind === 'vehicle-badge' ? 'vehicle-badge' as const : 'plate' as const,
     attempts: Number.isInteger(saved?.attempts) ? Math.min(99, Math.max(1, saved.attempts)) : 1,
     photos: (saved?.photos ?? {}) as EntryPhotos,
     photoUri: await preparePhoto(asset),

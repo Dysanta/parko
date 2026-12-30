@@ -45,7 +45,7 @@ import {
 import { billingDate, type DailyStorageOverride, type VisitBillingOverride } from './billing';
 import { Choice, StatementPanel, VisitBillingPanel, type BillingAction } from './BillingPanels';
 import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './VehiclePanels';
-import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
+import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validKey, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
 import { LoadingNotePanel } from './LoadingNotePanel';
 import { applyLocalRelease, assertLocalVisitNotReserved, changeReleaseConfirmationDate, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
@@ -505,6 +505,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const [hasRecoveryBackup, setHasRecoveryBackup] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isAddingVehicle, setIsAddingVehicle] = useState(false);
+  const [entryStep, setEntryStep] = useState(0);
   const [plate, setPlate] = useState('');
   const [manualEntryDate, setManualEntryDate] = useState(false);
   const [entryDateText, setEntryDateText] = useState('');
@@ -623,7 +624,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
         setPlate(draft.kind === 'plate' && typeof detected === 'string' && detected ? detected : draft.previousPlate || '');
         setEntryDetails(draft.kind === 'key' && typeof detected === 'string' && detected
           ? { ...draft.details, keyNumber: detected }
-          : draft.kind === 'vehicle' && detected && typeof detected !== 'string'
+          : (draft.kind === 'vehicle' || draft.kind === 'vehicle-badge') && detected && typeof detected !== 'string'
             ? { ...draft.details, makeModel: detected.makeModel, model: detected.model ?? '' }
             : draft.details);
         setEntryPhotos({ ...draft.photos, [draft.kind]: {
@@ -631,6 +632,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
           status: photoResultStatus(readResult),
           ...(readResult.failure && { failure: readResult.failure }),
         } });
+        setEntryStep(draft.kind === 'plate' ? 0 : draft.kind === 'key' ? 1
+          : draft.kind === 'vehicle' || draft.kind === 'vehicle-badge' ? 3 : 0);
         setIsAddingVehicle(true);
       })
       .catch((error: unknown) => {
@@ -683,7 +686,11 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const canUseCloudRecognition = !!cloud;
   const normalizedPlate = normalizePlate(plate);
   const isValidPlate = /^[\p{L}\p{N}]{1,32}$/u.test(normalizedPlate);
+  const isValidKey = validKey(normalizeReference(entryDetails.keyNumber));
+  const isValidAisle = entryDetails.aisle === 'A' || entryDetails.aisle === 'B' || entryDetails.aisle === 'C';
   const validEntryDetails = validParkingPosition(entryDetails.keyNumber, entryDetails.aisle);
+  const entryStepTitles = ['Plaque d’immatriculation', 'Numéro de clé', 'Allée / zone', 'Marque et modèle', 'Vérification'];
+  const canContinueEntry = entryStep === 0 ? isValidPlate : entryStep === 1 ? isValidKey : entryStep === 2 ? isValidAisle : true;
   const today = billingDate(now, true, billingTimeZone);
   const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown, vehicle.billingTimeZone) === today).length;
   const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt
@@ -696,14 +703,21 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     discardTemporaryPhoto(entryPhotos.plate?.uri ?? null);
     discardTemporaryPhoto(entryPhotos.key?.uri ?? null);
     discardTemporaryPhoto(entryPhotos.vehicle?.uri ?? null);
+    discardTemporaryPhoto(entryPhotos['vehicle-badge']?.uri ?? null);
     entryRequest.current = null;
     setIsAddingVehicle(false);
+    setEntryStep(0);
     setPlate('');
     setManualEntryDate(false);
     setEntryDateText('');
     setEntryTimeText('');
     setEntryDetails(detailsForm());
     setEntryPhotos({});
+  }
+
+  function openAddModal() {
+    setEntryStep(0);
+    setIsAddingVehicle(true);
   }
 
   async function applyBonFilter() {
@@ -827,7 +841,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 
   function photoResultStatus(result: { detected: string | VehicleRecognition | null; failure?: EntryPhotoFailure }): EntryPhoto['status'] {
     if (!result.failure) return result.detected ? 'success' : 'unreadable';
-    return ['no-plate', 'low-confidence', 'ambiguous', 'no-vehicle'].includes(result.failure) ? 'unreadable' : 'error';
+    return ['no-plate', 'low-confidence', 'ambiguous', 'no-vehicle', 'no-badge-text'].includes(result.failure) ? 'unreadable' : 'error';
   }
 
   function applyDetectedPhotoValue(kind: EntryPhotoKind, detected: string | VehicleRecognition | null) {
@@ -835,7 +849,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     if (kind === 'plate' && typeof detected === 'string') setPlate(detected);
     else if (kind === 'key' && typeof detected === 'string') {
       setEntryDetails((form) => ({ ...form, keyNumber: detected }));
-    } else if (kind === 'vehicle' && typeof detected !== 'string') {
+    } else if ((kind === 'vehicle' || kind === 'vehicle-badge') && typeof detected !== 'string') {
       setEntryDetails((form) => ({ ...form, makeModel: detected.makeModel, model: detected.model ?? '' }));
     }
   }
@@ -1201,7 +1215,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                   <Pressable
                     accessibilityRole="button"
                     disabled={!canEdit}
-                    onPress={() => setIsAddingVehicle(true)}
+                    onPress={openAddModal}
                     style={({ pressed }) => [styles.primaryEntryBtn, (pressed || !canEdit) && styles.pressed]}
                   >
                     <Text style={styles.addButtonPlus}>+</Text>
@@ -1392,7 +1406,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
                         : 'Les véhicules sortis apparaîtront ici.'}
                     </Text>
                     {!bonFilter && filter === 'active' && canEdit && !plateSearch && !keySearch && !aisleFilter && (
-                      <Pressable onPress={() => setIsAddingVehicle(true)} style={styles.emptyAction}>
+                      <Pressable onPress={openAddModal} style={styles.emptyAction}>
                         <Text style={styles.emptyActionText}>Enregistrer une entrée</Text>
                       </Pressable>
                     )}
@@ -1504,96 +1518,96 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
               </Pressable>
             </View>
 
-            <Text style={styles.inputLabel}>PLAQUE D’IMMATRICULATION</Text>
-            <TextInput
-              ref={plateInput}
-              accessibilityLabel="Plaque d’immatriculation"
-              autoCapitalize="characters"
-              autoCorrect={false}
-              editable={!isEntryBusy}
-              onChangeText={setPlate}
-              placeholder="Saisir la plaque"
-              placeholderTextColor={COLORS.muted}
-              style={styles.plateResult}
-              value={plate}
-            />
-            <EntryPhotoActions kind="plate" photo={entryPhotos.plate} busy={isEntryBusy}
-              autoReadAvailable={canUseCloudRecognition}
-              onTake={() => void takeEntryPhoto('plate')} onRetry={() => void retryEntryPhoto('plate')}
-              onRemove={() => removeEntryPhoto('plate')} />
-            <View style={styles.detailsFields}>
-              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
-                includeModel
-                makeModelActions={<EntryPhotoActions kind="vehicle" photo={entryPhotos.vehicle} busy={isEntryBusy}
-                  autoReadAvailable={canUseCloudRecognition} onTake={() => void takeEntryPhoto('vehicle')}
-                  onRetry={() => void retryEntryPhoto('vehicle')} onRemove={() => removeEntryPhoto('vehicle')} />}
-                keyInput={keyInput} keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
-                  onTake={() => void takeEntryPhoto('key')} onRetry={() => void retryEntryPhoto('key')}
-                  onRemove={() => removeEntryPhoto('key')} />} />
+            <Text style={styles.entryStepLabel}>ÉTAPE {entryStep + 1} SUR {entryStepTitles.length}</Text>
+            <Text style={styles.entryStepTitle}>{entryStepTitles[entryStep]}</Text>
+            <View style={styles.entryProgress} accessibilityLabel={`Étape ${entryStep + 1} sur ${entryStepTitles.length}`}>
+              {entryStepTitles.map((title, index) => <View key={title}
+                style={[styles.entryProgressSegment, index <= entryStep && styles.entryProgressActive]} />)}
             </View>
 
-            <View style={styles.timeInfo}>
-              <Text style={styles.timeInfoIcon}>◷</Text>
-              <Text style={styles.timeInfoText}>
-                {cloud ? 'Date et heure enregistrées par le serveur selon le fuseau du parking.'
-                  : 'Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement'}
-              </Text>
-            </View>
-            {!cloud && <Choice
-              disabled={isEntryBusy}
-              label={manualEntryDate ? 'Revenir à la date et à l’heure actuelles' : 'Saisir manuellement la date et l’heure d’entrée'}
-              onPress={toggleManualEntryDate}
-            />}
-            {!cloud && manualEntryDate && (
-              <View style={styles.entryDateFields}>
+            {entryStep === 0 && <>
+              <Text style={styles.inputLabel}>PLAQUE D’IMMATRICULATION</Text>
+              <TextInput ref={plateInput} accessibilityLabel="Plaque d’immatriculation" autoCapitalize="characters"
+                autoCorrect={false} editable={!isEntryBusy} onChangeText={setPlate} placeholder="Saisir la plaque"
+                placeholderTextColor={COLORS.muted} style={styles.plateResult} value={plate} />
+              <EntryPhotoActions kind="plate" photo={entryPhotos.plate} busy={isEntryBusy}
+                autoReadAvailable={canUseCloudRecognition} onTake={() => void takeEntryPhoto('plate')}
+                onRetry={() => void retryEntryPhoto('plate')} onRemove={() => removeEntryPhoto('plate')} />
+            </>}
+
+            {entryStep === 1 && <View style={styles.detailsFields}>
+              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                includeKey includeAisle={false} includeMakeModel={false} keyInput={keyInput}
+                keyActions={<EntryPhotoActions kind="key" photo={entryPhotos.key} busy={isEntryBusy}
+                  onTake={() => void takeEntryPhoto('key')} onRetry={() => void retryEntryPhoto('key')}
+                  onRemove={() => removeEntryPhoto('key')} />} />
+            </View>}
+
+            {entryStep === 2 && <View style={styles.detailsFields}>
+              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                includeKey={false} includeAisle includeMakeModel={false} />
+            </View>}
+
+            {entryStep === 3 && <View style={styles.detailsFields}>
+              <VehicleDetailsFields value={entryDetails} onChange={setEntryDetails} disabled={isEntryBusy}
+                includeKey={false} includeAisle={false} includeMakeModel includeModel
+                makeModelActions={<View style={styles.vehiclePhotoActions}>
+                  <EntryPhotoActions kind="vehicle" photo={entryPhotos.vehicle} busy={isEntryBusy}
+                    autoReadAvailable={canUseCloudRecognition} onTake={() => void takeEntryPhoto('vehicle')}
+                    onRetry={() => void retryEntryPhoto('vehicle')} onRemove={() => removeEntryPhoto('vehicle')} />
+                  <EntryPhotoActions kind="vehicle-badge" photo={entryPhotos['vehicle-badge']} busy={isEntryBusy}
+                    onTake={() => void takeEntryPhoto('vehicle-badge')} onRetry={() => void retryEntryPhoto('vehicle-badge')}
+                    onRemove={() => removeEntryPhoto('vehicle-badge')} />
+                </View>} />
+            </View>}
+
+            {entryStep === 4 && <>
+              <View style={styles.entryReview}>
+                <Text style={styles.entryReviewText}>Plaque · {normalizedPlate}</Text>
+                <Text style={styles.entryReviewText}>N° de clé · {entryDetails.keyNumber.trim()}</Text>
+                <Text style={styles.entryReviewText}>Allée / zone · {entryDetails.aisle}</Text>
+                <Text style={styles.entryReviewText}>Marque · {entryDetails.makeModel.trim() || 'Non renseignée'}</Text>
+                <Text style={styles.entryReviewText}>Modèle · {entryDetails.model.trim() || 'Non renseigné'}</Text>
+              </View>
+              <View style={styles.timeInfo}>
+                <Text style={styles.timeInfoIcon}>◷</Text>
+                <Text style={styles.timeInfoText}>
+                  {cloud ? 'Date et heure enregistrées par le serveur selon le fuseau du parking.'
+                    : 'Date et heure d’entrée enregistrées automatiquement au moment de l’enregistrement'}
+                </Text>
+              </View>
+              {!cloud && <Choice disabled={isEntryBusy}
+                label={manualEntryDate ? 'Revenir à la date et à l’heure actuelles' : 'Saisir manuellement la date et l’heure d’entrée'}
+                onPress={toggleManualEntryDate} />}
+              {!cloud && manualEntryDate && <View style={styles.entryDateFields}>
                 <View style={styles.entryDateField}>
                   <Text style={styles.inputLabel}>DATE D’ENTRÉE · AAAA-MM-JJ</Text>
-                  <TextInput
-                    accessibilityLabel="Date d’entrée, format année mois jour"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    editable={!isEntryBusy}
-                    maxLength={10}
-                    onChangeText={setEntryDateText}
-                    placeholder="2026-11-27"
-                    placeholderTextColor={COLORS.muted}
-                    style={styles.entryDateInput}
-                    value={entryDateText}
-                  />
+                  <TextInput accessibilityLabel="Date d’entrée, format année mois jour" autoCapitalize="none"
+                    autoCorrect={false} editable={!isEntryBusy} maxLength={10} onChangeText={setEntryDateText}
+                    placeholder="2026-11-27" placeholderTextColor={COLORS.muted} style={styles.entryDateInput} value={entryDateText} />
                 </View>
                 <View style={styles.entryDateField}>
                   <Text style={styles.inputLabel}>HEURE · HH:MM</Text>
-                  <TextInput
-                    accessibilityLabel="Heure d’entrée, format heures minutes"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    editable={!isEntryBusy}
-                    maxLength={5}
-                    onChangeText={setEntryTimeText}
-                    placeholder="08:30"
-                    placeholderTextColor={COLORS.muted}
-                    style={styles.entryDateInput}
-                    value={entryTimeText}
-                  />
+                  <TextInput accessibilityLabel="Heure d’entrée, format heures minutes" autoCapitalize="none"
+                    autoCorrect={false} editable={!isEntryBusy} maxLength={5} onChangeText={setEntryTimeText}
+                    placeholder="08:30" placeholderTextColor={COLORS.muted} style={styles.entryDateInput} value={entryTimeText} />
                 </View>
-              </View>
-            )}
+              </View>}
+            </>}
 
-            <Pressable
-              accessibilityRole="button"
-              disabled={isEntryBusy || !canEdit || !isValidPlate || !validEntryDetails}
-              onPress={() => void saveVehicleEntry()}
-              style={({ pressed }) => [
-                styles.submitButton,
-                (pressed || isEntryBusy || !canEdit || !isValidPlate || !validEntryDetails) && styles.pressed,
-              ]}
-            >
-              {isSaving ? (
-                <ActivityIndicator color={COLORS.ink} />
-              ) : (
-                <Text style={styles.submitButtonText}>Enregistrer l’entrée</Text>
-              )}
-            </Pressable>
+            <View style={styles.entryStepActions}>
+              {entryStep > 0 && <Choice disabled={isEntryBusy} label="Étape précédente" onPress={() => setEntryStep((step) => Math.max(0, step - 1))} />}
+              {entryStep < 4 ? <Pressable accessibilityRole="button" disabled={isEntryBusy || !canEdit || !canContinueEntry}
+                onPress={() => setEntryStep((step) => Math.min(4, step + 1))}
+                style={({ pressed }) => [styles.submitButton, (pressed || isEntryBusy || !canEdit || !canContinueEntry) && styles.pressed]}>
+                <Text style={styles.submitButtonText}>Continuer</Text>
+              </Pressable> : <Pressable accessibilityRole="button"
+                disabled={isEntryBusy || !canEdit || !isValidPlate || !validEntryDetails}
+                onPress={() => void saveVehicleEntry()}
+                style={({ pressed }) => [styles.submitButton, (pressed || isEntryBusy || !canEdit || !isValidPlate || !validEntryDetails) && styles.pressed]}>
+                {isSaving ? <ActivityIndicator color={COLORS.ink} /> : <Text style={styles.submitButtonText}>Enregistrer l’entrée</Text>}
+              </Pressable>}
+            </View>
           </ScrollView>
         </KeyboardViewport>
       </KeyboardDialog>
@@ -1608,7 +1622,11 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable = true, onTake
 }) {
   const isPlate = kind === 'plate';
   const isKey = kind === 'key';
+  const isVehicle = kind === 'vehicle' || kind === 'vehicle-badge';
+  const isVehicleBadge = kind === 'vehicle-badge';
   const label = isPlate ? 'la plaque' : isKey ? 'le numéro de clé' : 'la marque et le modèle';
+  const photoSubject = isPlate ? 'la plaque' : isKey ? 'le numéro de clé'
+    : isVehicleBadge ? 'le logo ou le badge' : 'le véhicule entier';
   const failedTwice = photo?.status === 'unreadable' && photo.attempts >= 2;
   const retryableError = photo?.status === 'error'
     && ['connection', 'access', 'service'].includes(photo.failure ?? '');
@@ -1625,6 +1643,7 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable = true, onTake
     ambiguous: isPlate ? 'Plusieurs plaques sont détectées. Cadre uniquement le véhicule à enregistrer.'
       : 'Plusieurs véhicules sont détectés. Cadre un seul véhicule à enregistrer.',
     'no-vehicle': 'Aucun véhicule n’a été reconnu. Photographie le véhicule entier, de trois-quarts.',
+    'no-badge-text': 'Aucun nom de marque ou modèle n’a été lu sur le logo ou le badge. Rapproche-toi du texte ou photographie le véhicule entier.',
     'model-unavailable': 'La lecture de marque et modèle n’est pas activée pour le service. Saisis les informations manuellement.',
   };
   const message = photo?.status === 'success' ? `Vérifie ${label} avant d’enregistrer.`
@@ -1640,8 +1659,12 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable = true, onTake
         {autoReadAvailable
           ? isPlate
             ? 'Parko tentera la lecture automatique. Vérifie ou corrige le numéro détecté avant l’enregistrement.'
-            : 'Photographie le véhicule entier : Parko proposera une marque et un modèle à vérifier.'
-          : 'Lecture automatique indisponible dans ce mode. La saisie manuelle reste disponible.'}
+            : isVehicleBadge
+              ? 'Cadre le texte du logo ou badge. La lecture se fait sur cet appareil.'
+              : 'Photographie le véhicule entier : Parko proposera une marque et un modèle à vérifier.'
+          : isVehicle
+            ? 'Lecture du véhicule entier indisponible dans ce mode. Utilise la photo du logo ou du badge, ou saisis les champs.'
+            : 'Lecture automatique indisponible dans ce mode. La saisie manuelle reste disponible.'}
       </Text>}
       {photo && <View style={styles.entryPhotoReview}>
         <Image source={{ uri: photo.uri }} accessibilityLabel={isPlate ? 'Photo de la plaque' : isKey ? 'Photo du numéro de clé' : 'Photo du véhicule'}
@@ -1649,10 +1672,12 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable = true, onTake
         <Text accessibilityLiveRegion="polite" style={styles.entryPhotoMessage}>{message}</Text>
       </View>}
       <Choice disabled={busy} onPress={onTake}
-        label={photo?.status === 'unreadable' ? `Reprendre en photo ${label}`
-          : photo ? `Remplacer la photo — ${label}` : `Photographier ${label}`} />
+        label={photo?.status === 'unreadable' ? `Reprendre en photo ${photoSubject}`
+          : photo ? `Remplacer la photo — ${photoSubject}` : `Photographier ${photoSubject}`} />
       {retryableError && <Choice disabled={busy} onPress={onRetry} label="Réessayer la lecture de cette photo" />}
-      {photo && photo.status !== 'reading' && <Choice label={isPlate ? 'Retirer la photo de la plaque' : isKey ? 'Retirer la photo du numéro de clé' : 'Retirer la photo du véhicule'}
+      {photo && photo.status !== 'reading' && <Choice label={isPlate ? 'Retirer la photo de la plaque'
+        : isKey ? 'Retirer la photo du numéro de clé'
+          : isVehicleBadge ? 'Retirer la photo du logo ou badge' : 'Retirer la photo du véhicule'}
         disabled={busy} onPress={onRemove} />}
     </View>
   );
@@ -1826,6 +1851,7 @@ const styles = StyleSheet.create({
   vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   actionButton: { flexBasis: '46%', flexGrow: 1, justifyContent: 'center', minHeight: 44 },
   detailsFields: { marginTop: 14 },
+  vehiclePhotoActions: { gap: 8 },
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,
@@ -2303,6 +2329,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 4,
   },
+  entryStepLabel: { color: COLORS.orangeDark, fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
+  entryStepTitle: { color: COLORS.ink, fontSize: 19, fontWeight: '800', marginBottom: 10 },
+  entryProgress: { flexDirection: 'row', gap: 5, marginBottom: 20 },
+  entryProgressSegment: { flex: 1, height: 4, borderRadius: 2, backgroundColor: COLORS.border },
+  entryProgressActive: { backgroundColor: COLORS.orange },
+  entryReview: { gap: 10, backgroundColor: COLORS.white, borderColor: COLORS.border, borderWidth: 1, borderRadius: 12, padding: 14 },
+  entryReviewText: { color: COLORS.ink, fontSize: 14, fontWeight: '600' },
+  entryStepActions: { gap: 4, marginTop: 12 },
   closeButton: {
     height: 44,
     width: 44,
@@ -2380,7 +2414,7 @@ const styles = StyleSheet.create({
   },
   submitButton: {
     minHeight: 48,
-    marginTop: 12,
+    marginTop: 8,
     backgroundColor: COLORS.orange,
     borderRadius: 12,
     alignItems: 'center',

@@ -11,8 +11,10 @@ import type { StoredEntryPhotoKind } from './entryOcr';
 import { VEHICLE_CATALOG } from './vehicleCatalog';
 import { EntryDateTimeControl } from './EntryDateTimeControl';
 
-export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, keyInput, keyActions, makeModelActions }: {
+export function VehicleDetailsFields({ value, onChange, disabled, includeNote, includeModel, includeKey = true,
+  includeAisle = true, includeMakeModel = true, keyInput, keyActions, makeModelActions }: {
   value: DetailsForm; onChange: (value: DetailsForm) => void; disabled: boolean; includeNote?: boolean; includeModel?: boolean;
+  includeKey?: boolean; includeAisle?: boolean; includeMakeModel?: boolean;
   keyInput?: Ref<ComponentRef<typeof TextInput>>; keyActions?: ReactNode; makeModelActions?: ReactNode;
 }) {
   const [makeMenuOpen, setMakeMenuOpen] = useState(false);
@@ -44,91 +46,97 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
 
   return (
     <View style={styles.fields}>
-      <Text style={styles.label}>N° de clé</Text>
-      <TextInput
-        ref={keyInput} accessibilityLabel="N° de clé" value={value.keyNumber} editable={!disabled} autoCapitalize="characters"
-        autoCorrect={false} maxLength={32} onChangeText={(keyNumber) => onChange({ ...value, keyNumber })}
-        placeholder="Ex. 007" placeholderTextColor={COLORS.muted} style={styles.input}
-      />
-      {keyActions}
-      <Text style={styles.label}>Allée / zone</Text>
-      <View style={styles.aisles}>
-        {AISLES.map((aisle) => (
-          <Pressable
-            key={aisle} accessibilityRole="button" accessibilityLabel={`Allée ${aisle}`}
-            accessibilityState={{ selected: value.aisle === aisle, disabled }}
-            disabled={disabled} onPress={() => onChange({ ...value, aisle })}
-            style={[styles.aisle, value.aisle === aisle && styles.selected, disabled && styles.disabled]}
-          >
-            <Text style={styles.aisleText}>{aisle}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <Text style={styles.label}>Marque (facultatif)</Text>
-      <Pressable
-        accessibilityRole="button" accessibilityLabel={value.makeModel ? `Marque : ${value.makeModel}` : 'Choisir une marque'}
-        accessibilityState={{ selected: !!value.makeModel, disabled }}
-        disabled={disabled}
-        onPress={() => {
-          setMakeQuery('');
-          setMakeMenuOpen((open) => !open);
-        }}
-        style={styles.catalogSelect}
-      >
-        <Text style={value.makeModel ? styles.catalogSelectedText : styles.catalogPlaceholder}>
-          {value.makeModel || 'Choisir une marque'}
-        </Text>
-        <Text style={styles.catalogChevron}>{makeMenuOpen ? '⌃' : '⌄'}</Text>
-      </Pressable>
-      {makeMenuOpen && (
-        <View style={styles.catalogMenu}>
-          <TextInput
-            accessibilityLabel="Rechercher une marque"
-            autoCapitalize="words"
-            autoCorrect={false}
-            editable={!disabled}
-            onChangeText={setMakeQuery}
-            placeholder="Rechercher une marque"
-            placeholderTextColor={COLORS.muted}
-            style={styles.catalogSearch}
-            value={makeQuery}
-          />
-          <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-            {filteredMakes.map((make) => (
-              <Pressable
-                key={make}
-                accessibilityRole="button"
-                accessibilityState={{ selected: value.makeModel === make, disabled }}
-                disabled={disabled}
-                onPress={() => selectMake(make)}
-                style={[styles.catalogOption, value.makeModel === make && styles.selected]}
-              >
-                <Text style={styles.catalogOptionText}>{make}</Text>
-              </Pressable>
-            ))}
-            {normalizedQuery.length > 0 && !exactMakeExists && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={disabled}
-                onPress={() => selectMake(makeQuery.trim())}
-                style={styles.catalogOption}
-              >
-                <Text style={styles.catalogOptionText}>Utiliser « {makeQuery.trim()} »</Text>
-              </Pressable>
-            )}
-            {filteredMakes.length === 0 && normalizedQuery.length === 0 && (
-              <Text style={styles.catalogHint}>Aucune marque disponible.</Text>
-            )}
-          </ScrollView>
-          {value.makeModel !== '' && (
-            <Pressable accessibilityRole="button" disabled={disabled} onPress={() => selectMake('')} style={styles.catalogAction}>
-              <Text style={styles.catalogActionText}>Effacer la marque</Text>
+      {includeKey && <>
+        <Text style={styles.label}>N° de clé</Text>
+        <TextInput
+          ref={keyInput} accessibilityLabel="N° de clé" value={value.keyNumber} editable={!disabled} autoCapitalize="characters"
+          autoCorrect={false} maxLength={32} onChangeText={(keyNumber) => onChange({ ...value, keyNumber })}
+          placeholder="Ex. 007" placeholderTextColor={COLORS.muted} style={styles.input}
+        />
+        {keyActions}
+      </>}
+      {includeAisle && <>
+        <Text style={styles.label}>Allée / zone</Text>
+        <View style={styles.aisles}>
+          {AISLES.map((aisle) => (
+            <Pressable
+              key={aisle} accessibilityRole="button" accessibilityLabel={`Allée ${aisle}`}
+              accessibilityState={{ selected: value.aisle === aisle, disabled }}
+              disabled={disabled} onPress={() => onChange({ ...value, aisle })}
+              style={[styles.aisle, value.aisle === aisle && styles.selected, disabled && styles.disabled]}
+            >
+              <Text style={styles.aisleText}>{aisle}</Text>
             </Pressable>
-          )}
+          ))}
         </View>
-      )}
+      </>}
+      {includeMakeModel && <>
+        <Text style={styles.label}>Marque (facultatif)</Text>
+        <Pressable
+          accessibilityRole="button" accessibilityLabel={value.makeModel ? `Marque : ${value.makeModel}` : 'Choisir une marque'}
+          accessibilityState={{ selected: !!value.makeModel, disabled }}
+          disabled={disabled}
+          onPress={() => {
+            setMakeQuery('');
+            setMakeMenuOpen((open) => !open);
+          }}
+          style={styles.catalogSelect}
+        >
+          <Text style={value.makeModel ? styles.catalogSelectedText : styles.catalogPlaceholder}>
+            {value.makeModel || 'Choisir une marque'}
+          </Text>
+          <Text style={styles.catalogChevron}>{makeMenuOpen ? '⌃' : '⌄'}</Text>
+        </Pressable>
+        {makeMenuOpen && (
+          <View style={styles.catalogMenu}>
+            <TextInput
+              accessibilityLabel="Rechercher une marque"
+              autoCapitalize="words"
+              autoCorrect={false}
+              editable={!disabled}
+              onChangeText={setMakeQuery}
+              placeholder="Rechercher une marque"
+              placeholderTextColor={COLORS.muted}
+              style={styles.catalogSearch}
+              value={makeQuery}
+            />
+            <ScrollView style={styles.catalogResults} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+              {filteredMakes.map((make) => (
+                <Pressable
+                  key={make}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: value.makeModel === make, disabled }}
+                  disabled={disabled}
+                  onPress={() => selectMake(make)}
+                  style={[styles.catalogOption, value.makeModel === make && styles.selected]}
+                >
+                  <Text style={styles.catalogOptionText}>{make}</Text>
+                </Pressable>
+              ))}
+              {normalizedQuery.length > 0 && !exactMakeExists && (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={disabled}
+                  onPress={() => selectMake(makeQuery.trim())}
+                  style={styles.catalogOption}
+                >
+                  <Text style={styles.catalogOptionText}>Utiliser « {makeQuery.trim()} »</Text>
+                </Pressable>
+              )}
+              {filteredMakes.length === 0 && normalizedQuery.length === 0 && (
+                <Text style={styles.catalogHint}>Aucune marque disponible.</Text>
+              )}
+            </ScrollView>
+            {value.makeModel !== '' && (
+              <Pressable accessibilityRole="button" disabled={disabled} onPress={() => selectMake('')} style={styles.catalogAction}>
+                <Text style={styles.catalogActionText}>Effacer la marque</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+      </>}
       {includeModel && makeModelActions}
-      {includeModel && value.makeModel.trim() ? <>
+      {includeMakeModel && includeModel && value.makeModel.trim() ? <>
         <Text style={styles.label}>Modèle (facultatif)</Text>
         <Pressable
             accessibilityRole="button"

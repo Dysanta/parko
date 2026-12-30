@@ -14,7 +14,7 @@ export const VEHICLE_REPORT_FIELDS = [
   { key: 'loadingNote', label: 'N° bon de chargement' },
   { key: 'services', label: 'Prestations réalisées' },
   { key: 'photo', label: 'Photo au dossier' },
-  { key: 'entryAgent', label: 'ID agent entrée' },
+  { key: 'entryAgent', label: 'Agent d’entrée' },
   { key: 'exitAgent', label: 'ID agent sortie' },
   { key: 'id', label: 'ID séjour' },
 ] as const;
@@ -65,7 +65,7 @@ export function vehicleReportRow(visit: Vehicle, asOf: number) {
       `${performedOn} · ${SERVICES[kind].label} · ${formatEuros(SERVICES[kind].cents)} HT`,
     ).join(' / '),
     photo: (visit.hasPhoto ?? !!visit.photoUri) ? 'Oui' : 'Non',
-    entryAgent: visit.entryAgentId ?? '',
+    entryAgent: visit.entryAgentName || 'Utilisateur Parko',
     exitAgent: visit.exitAgentId ?? '',
     id: visit.id,
   };

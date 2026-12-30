@@ -1,9 +1,10 @@
 import { normalizeReference, validKey } from './vehicleDetails';
+import { VEHICLE_CATALOG } from './vehicleCatalog';
 
-export type EntryPhotoKind = 'plate' | 'key' | 'vehicle';
+export type EntryPhotoKind = 'plate' | 'key' | 'vehicle' | 'vehicle-badge';
 export type StoredEntryPhotoKind = 'plate' | 'key';
 export type EntryPhotoFailure = 'unavailable' | 'too-large' | 'connection' | 'access' | 'service' | 'invalid'
-  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'model-unavailable';
+  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'no-badge-text' | 'model-unavailable';
 export type EntryPhoto = {
   uri: string;
   attempts: number;
@@ -42,4 +43,47 @@ export function extractKeyNumber(text: string) {
   const lines = normalized.split('\n').map((line) => line.trim()).filter(Boolean);
   const standalone = lines.length === 1 ? lines[0].replace(/^(?:N[°O.]|#)[ \t:]*/, '') : '';
   return /[0-9]/.test(standalone) && validKey(standalone) ? standalone : null;
+}
+
+function catalogText(value: string) {
+  return normalizedText(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function containsCatalogPhrase(text: string, value: string) {
+  const phrase = catalogText(value);
+  return !!phrase && ` ${text} `.includes(` ${phrase} `);
+}
+
+export function extractVehicleMakeModel(text: string): VehicleRecognition | null {
+  const normalized = catalogText(text);
+  if (!normalized) return null;
+
+  const makeMatches = VEHICLE_CATALOG
+    .filter(({ name }) => containsCatalogPhrase(normalized, name))
+    .sort((left, right) => catalogText(right.name).length - catalogText(left.name).length);
+  const makeNames = makeMatches.filter((match, index) => !makeMatches.slice(0, index).some((longer) =>
+    containsCatalogPhrase(catalogText(longer.name), match.name)));
+
+  let make = makeNames.length === 1 ? makeNames[0] : null;
+  let model: string | null = null;
+  if (!make && makeNames.length === 0) {
+    const modelMatches = VEHICLE_CATALOG.flatMap((item) => item.models
+      .filter((candidate) => catalogText(candidate).length >= 3 && containsCatalogPhrase(normalized, candidate))
+      .map((candidate) => ({ make: item, model: candidate })))
+      .sort((left, right) => catalogText(right.model).length - catalogText(left.model).length);
+    const longestLength = catalogText(modelMatches[0]?.model ?? '').length;
+    const longestModels = modelMatches.filter(({ model: candidate }) => catalogText(candidate).length === longestLength);
+    const matchedMakes = new Map(longestModels.map(({ make: item }) => [item.name, item]));
+    if (matchedMakes.size === 1) {
+      make = [...matchedMakes.values()][0];
+      model = longestModels.find(({ make: item }) => item.name === make?.name)?.model ?? null;
+    }
+  } else if (make) {
+    const modelMatches = make.models
+      .filter((candidate) => catalogText(candidate).length >= 2 && containsCatalogPhrase(normalized, candidate))
+      .sort((left, right) => catalogText(right).length - catalogText(left).length);
+    model = modelMatches[0] ?? null;
+  }
+
+  return make ? { makeModel: make.name, model } : null;
 }
