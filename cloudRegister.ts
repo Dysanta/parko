@@ -151,13 +151,14 @@ export async function readCloudRegister(
   const agentNamesResult = await client.rpc('read_parking_entry_agent_names', { target_parking: parkingId })
     .abortSignal(signal);
   const agentNames = new Map<string, string>();
+  let missingAgentName = 'Utilisateur Parko';
   if (!agentNamesResult.error) {
     for (const { visit_id, display_name } of (agentNamesResult.data as EntryAgentNameRow[] ?? [])) {
       agentNames.set(visit_id, display_name);
     }
-  } else if (!['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
-    throw new Error(agentNamesResult.error.message);
-  }
+  } else if (['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
+    missingAgentName = 'Nom indisponible · migration Supabase 024 requise';
+  } else throw new Error(agentNamesResult.error.message);
 
   const now = Date.now();
   for (const [key, photo] of photoCache) {
@@ -192,7 +193,7 @@ export async function readCloudRegister(
     exitTimeKnown: visit.exited_time_known,
     billingTimeZone: visit.billing_time_zone,
     entryAgentId: visit.entered_by,
-    entryAgentName: agentNames.get(visit.id) ?? 'Utilisateur Parko',
+    entryAgentName: agentNames.get(visit.id) ?? missingAgentName,
     expectsPhoto: visit.expects_photo,
     expectsKeyPhoto: visit.expects_key_photo,
     photoUri: visit.expects_photo ? photoCache.get(entryPhotoPath(parkingId, visit.id, 'plate'))?.uri ?? null : null,

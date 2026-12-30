@@ -13,7 +13,7 @@ export type ParkingProfile = {
 };
 
 export function readParkingProfile(user: Pick<User, 'email' | 'user_metadata'>, role: ParkingProfile['role']): ParkingProfile {
-  const name = ['name', 'displayName', 'display_name', 'fullName', 'full_name']
+  const name = ['display_name', 'displayName', 'name', 'full_name', 'fullName']
     .map((key) => user.user_metadata?.[key])
     .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
   return { displayName: name?.trim() || user.email || 'Compte PARKO', email: user.email, role };
