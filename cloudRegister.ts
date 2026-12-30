@@ -148,17 +148,23 @@ export async function readCloudRegister(
     if (page.data.length < pageSize) break;
   }
 
-  const agentNamesResult = await client.rpc('read_parking_entry_agent_names', { target_parking: parkingId })
-    .abortSignal(signal);
   const agentNames = new Map<string, string>();
   let missingAgentName = 'Utilisateur Parko';
-  if (!agentNamesResult.error) {
-    for (const { visit_id, display_name } of (agentNamesResult.data as EntryAgentNameRow[] ?? [])) {
-      agentNames.set(visit_id, display_name);
-    }
-  } else if (['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
-    missingAgentName = 'Nom indisponible · migration Supabase 024 requise';
-  } else throw new Error(agentNamesResult.error.message);
+  for (let offset = 0; offset < visits.length; offset += pageSize) {
+    const visitIds = visits.slice(offset, offset + pageSize).map(({ id }) => id);
+    const agentNamesResult = await client.rpc('read_parking_entry_agent_names', {
+      target_parking: parkingId,
+      target_visit_ids: visitIds,
+    }).abortSignal(signal);
+    if (!agentNamesResult.error) {
+      for (const { visit_id, display_name } of (agentNamesResult.data as EntryAgentNameRow[] ?? [])) {
+        agentNames.set(visit_id, display_name);
+      }
+    } else if (['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
+      missingAgentName = 'Nom indisponible · migration Supabase 025 requise';
+      break;
+    } else throw new Error(agentNamesResult.error.message);
+  }
 
   const now = Date.now();
   for (const [key, photo] of photoCache) {
