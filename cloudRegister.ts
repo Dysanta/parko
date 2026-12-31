@@ -6,6 +6,7 @@ import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
 import type { StoredEntryPhotoKind } from './entryOcr';
 import { secureAuthStorage } from './secureAuthStorage';
+import { readEntryAgentNamesInBatches, type EntryAgentNameRow } from './entryAgentNames';
 
 export type Vehicle = VehicleDetails & {
   id: string;
@@ -42,8 +43,6 @@ type VisitRow = {
   billing_time_zone: string | null;
   entered_by: string | null;
 };
-
-type EntryAgentNameRow = { visit_id: string; display_name: string };
 
 type BillingRow = {
   id: string;
@@ -148,22 +147,22 @@ export async function readCloudRegister(
     if (page.data.length < pageSize) break;
   }
 
-  const agentNames = new Map<string, string>();
+  let agentNames = new Map<string, string>();
   let missingAgentName = 'Utilisateur Parko';
-  for (let offset = 0; offset < visits.length; offset += pageSize) {
-    const visitIds = visits.slice(offset, offset + pageSize).map(({ id }) => id);
-    const agentNamesResult = await client.rpc('read_parking_entry_agent_names', {
-      target_parking: parkingId,
-      target_visit_ids: visitIds,
-    }).abortSignal(signal);
-    if (!agentNamesResult.error) {
-      for (const { visit_id, display_name } of (agentNamesResult.data as EntryAgentNameRow[] ?? [])) {
-        agentNames.set(visit_id, display_name);
-      }
-    } else if (['PGRST202', '42883'].includes(agentNamesResult.error.code ?? '')) {
+  try {
+    agentNames = await readEntryAgentNamesInBatches(visits.map(({ id }) => id), async (visitIds) => {
+      const result = await client.rpc('read_parking_entry_agent_names', {
+        target_parking: parkingId,
+        target_visit_ids: visitIds,
+      }).abortSignal(signal);
+      if (result.error) throw result.error;
+      return (result.data as EntryAgentNameRow[] ?? []);
+    }, pageSize);
+  } catch (problem) {
+    const code = problem && typeof problem === 'object' && 'code' in problem ? String(problem.code) : '';
+    if (['PGRST202', '42883'].includes(code)) {
       missingAgentName = 'Nom indisponible · migration Supabase 025 requise';
-      break;
-    } else throw new Error(agentNamesResult.error.message);
+    } else throw problem;
   }
 
   const now = Date.now();
