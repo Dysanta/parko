@@ -2,7 +2,7 @@ begin;
 
 drop function if exists public.read_parking_entry_agent_names(uuid);
 
-create function public.read_parking_entry_agent_names(target_parking uuid, target_visit_ids uuid[])
+create or replace function public.read_parking_entry_agent_names(target_parking uuid, target_visit_ids uuid[])
 returns table (visit_id uuid, display_name text)
 language sql stable security definer set search_path = '' as $$
   select
