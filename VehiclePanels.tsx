@@ -37,7 +37,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
   const exactModelExists = (selectedMake?.models ?? []).some((model) => normalizeCatalogName(model) === normalizedModelQuery);
 
   function selectMake(make: string) {
-    onChange({ ...value, makeModel: make, model: '' });
+    onChange({ ...value, makeModel: make, model: normalizeCatalogName(make) === normalizeCatalogName(value.makeModel) ? value.model : '' });
     setMakeQuery('');
     setMakeMenuOpen(false);
     setModelQuery('');
@@ -135,7 +135,6 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
           </View>
         )}
       </>}
-      {includeModel && makeModelActions}
       {includeMakeModel && includeModel && value.makeModel.trim() ? <>
         <Text style={styles.label}>Modèle (facultatif)</Text>
         <Pressable
@@ -217,6 +216,7 @@ export function VehicleDetailsFields({ value, onChange, disabled, includeNote, i
           Données des modèles : VehiclesDB (CC BY 4.0)
         </Text>
       </> : null}
+      {includeModel && makeModelActions}
       {includeNote && (
         <LoadingNoteInput value={value.loadingNote} editable={!disabled}
           onChange={(loadingNote) => onChange({ ...value, loadingNote })} />

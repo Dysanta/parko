@@ -11,7 +11,7 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Autoriser Parko à photographier les plaques d’immatriculation et les étiquettes de clés.",
+          "cameraPermission": "Autoriser Parko à photographier les plaques, étiquettes de clés, véhicules, logos et inscriptions pour préremplir la fiche.",
           "photosPermission": false,
           "microphonePermission": false
         }

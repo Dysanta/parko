@@ -1,7 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { classifyPlateRecognitionResults } from '../_shared/plate-recognition-result.ts';
-import { classifyVehicleRecognitionResults } from '../_shared/vehicle-recognition-result.ts';
+import { classifyVehicleRecognitionResults, vehicleConfidenceThreshold } from '../_shared/vehicle-recognition-result.ts';
 
 const maxImageBytes = 3 * 1024 * 1024;
 const minimumConfidence = 0.8;
@@ -9,7 +9,7 @@ const minimumConfidence = 0.8;
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
 }
 
@@ -56,7 +56,7 @@ Deno.serve(async (request) => {
   const parkingId = form.get('parking_id');
   const task = form.get('task') ?? 'plate';
   if (!(image instanceof File) || typeof parkingId !== 'string'
-    || !['plate', 'vehicle'].includes(String(task))
+    || (task !== 'plate' && task !== 'vehicle')
     || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(parkingId)) {
     return jsonResponse({ error: 'La photo ou le parking est invalide.' }, 400);
   }
@@ -77,37 +77,51 @@ Deno.serve(async (request) => {
     .from('parkings').select('id').eq('id', parkingId).maybeSingle();
   if (accessError || !allowedParking) return jsonResponse({ error: 'Accès au parking refusé.' }, 403);
 
+  const start = Date.now();
+  function report(reason: string, status: number) {
+    // No request identifiers, image data, OCR strings or provider response bodies.
+    console.info(JSON.stringify({ event: 'recognition', task, reason, status, elapsedMs: Date.now() - start }));
+  }
   const recognizerForm = new FormData();
-  recognizerForm.append('upload', image, image.name || 'plate.jpg');
-  if (task === 'plate') recognizerForm.append('regions', 'fr');
-  else recognizerForm.append('mmc', 'true');
+  recognizerForm.append('upload', image, task + '.jpg');
+  if (task === 'plate') {
+    recognizerForm.append('regions', 'fr');
+  } else {
+    recognizerForm.append('mmc', 'true');
+    recognizerForm.append('config', JSON.stringify({ detection_mode: 'vehicle' }));
+  }
 
+  const signal = AbortSignal.timeout(10000);
   let response: Response;
+  let results: unknown;
   try {
     response = await fetch('https://api.platerecognizer.com/v1/plate-reader/', {
       method: 'POST',
       headers: { Authorization: `Token ${plateRecognizerToken}` },
-      body: recognizerForm,
+      body: recognizerForm, signal,
     });
-  } catch {
-    return jsonResponse({ error: 'Plate Recognizer est momentanément inaccessible.' }, 502);
-  }
-  if (!response.ok) {
-    if (task === 'vehicle' && response.status === 403) {
-      return jsonResponse({ reason: 'model-unavailable' });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 429) {
+        report('rate-limit', 429);
+        return jsonResponse({ error: 'Limite de lectures atteinte.' }, 429);
+      }
+      if (response.status === 401 || response.status === 403) {
+        report('provider-access', response.status);
+        return jsonResponse({ reason: 'provider-access', error: 'Accès au fournisseur refusé.' });
+      }
+      report('provider-error', response.status);
+      return jsonResponse({ error: 'Le fournisseur a refusé la lecture.' }, 502);
     }
-    return jsonResponse({ error: task === 'vehicle'
-      ? 'La reconnaissance du véhicule a échoué. Reprends la photo ou saisis les informations.'
-      : 'La lecture de plaque a échoué. Reprends la photo ou saisis la plaque.' }, 502);
+    results = (await response.json())?.results;
+  } catch (error) {
+    const status = signal.aborted ? 504 : 502;
+    report(signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid-response' : 'connection', status);
+    return jsonResponse({ error: 'Le service de reconnaissance est momentanément indisponible.' }, status);
   }
-
-  let results: unknown;
-  try {
-    results = (await response.json()).results;
-  } catch {
-    return jsonResponse({ error: 'La réponse de lecture de plaque est invalide.' }, 502);
-  }
-  return task === 'vehicle'
-    ? jsonResponse(classifyVehicleRecognitionResults(results, minimumConfidence))
-    : jsonResponse(classifyPlateRecognitionResults(results, minimumConfidence));
+  const decision = task === 'vehicle'
+    ? classifyVehicleRecognitionResults(results, vehicleConfidenceThreshold(Deno.env.get('VEHICLE_MIN_CONFIDENCE')))
+    : classifyPlateRecognitionResults(results, minimumConfidence);
+  report(decision.reason, response.status);
+  return jsonResponse(decision);
 });

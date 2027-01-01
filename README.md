@@ -1,5 +1,7 @@
 # PARKO
 
+Le [guide des photos d’entrée](docs/plate-recognizer.md) explique la lecture des clés, logos, modèles et plaques, les vérifications sur appareil et la publication de la fonction Supabase.
+
 ## Registre partagé
 
 Appliquer les migrations dans `supabase/migrations` dans l’ordre, puis configurer les variables suivantes dans l’environnement Expo utilisé pour le build.

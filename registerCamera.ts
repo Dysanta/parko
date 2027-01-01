@@ -2,13 +2,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { recognizeText } from 'expo-ocr-kit';
+import { readPhotoText, readLogoPixels } from './localPhotoReader';
+import { OcrTimeout, photoFrame, type LocalPhotoKind, type TextPass } from './photoProcessing';
+import { readVehicleLogo } from './vehicleLogo';
 import { Platform } from 'react-native';
 import { cloudConfig } from './cloudRegister';
 import { photoDataUrlToBlob } from './photoBlob';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
-import { extractKeyNumber, extractVehicleMakeModel, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
+import { extractPlate, readKeyTag, readVehicleBadge, vehicleValue, type PhotoResult, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
 
 export const MAX_ENTRY_PHOTO_BYTES = 3 * 1024 * 1024;
 
@@ -21,30 +23,9 @@ export class EntryPhotoReadError extends Error {
 
 export const CAMERA_DRAFT_KEY = registerStorageKey('@stationnement/camera-draft');
 
-type BrowserOcrWorker = import('tesseract.js').Worker;
-let browserKeyWorker: BrowserOcrWorker | null = null;
-let browserKeyWorkerPromise: Promise<BrowserOcrWorker> | null = null;
-
-async function readBrowserImageText(photoUri: string) {
-  if (!browserKeyWorker && !browserKeyWorkerPromise) {
-    browserKeyWorkerPromise = import('tesseract.js').then(({ createWorker }) => createWorker('eng'));
-  }
-  try {
-    browserKeyWorker ??= await browserKeyWorkerPromise!;
-  } catch (error) {
-    browserKeyWorkerPromise = null;
-    throw error;
-  }
-  await browserKeyWorker.setParameters({
-    tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-:# ',
-  });
-  const result = await browserKeyWorker.recognize(photoUri);
-  return result.data.text;
-}
-
 export function captureWebCameraPhoto(kind: EntryPhotoKind) {
   if (Platform.OS !== 'web' || !navigator.mediaDevices?.getUserMedia) {
-    return Promise.reject(new Error('La caméra n’est pas disponible dans ce navigateur. Utilise un navigateur récent en HTTPS ou saisis la plaque manuellement.'));
+    return Promise.reject(new Error('La caméra n’est pas disponible dans ce navigateur. Utilise un navigateur récent en HTTPS ou saisis les informations manuellement.'));
   }
 
   return new Promise<string | null>((resolve, reject) => {
@@ -56,43 +37,57 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
     });
     const panel = document.createElement('section');
     Object.assign(panel.style, {
-      width: 'min(100%, 820px)', padding: '20px', boxSizing: 'border-box',
+      width: 'min(100%, 820px)', maxHeight: '100%', overflowY: 'auto', padding: '20px', boxSizing: 'border-box',
       borderRadius: '16px', background: '#fff', color: '#171717',
       font: '600 16px system-ui, sans-serif',
     });
     const title = document.createElement('h2');
     const itemLabel = kind === 'plate' ? 'la plaque'
       : kind === 'key' ? 'le numéro de clé'
-        : kind === 'vehicle' ? 'le véhicule entier' : 'le logo ou badge';
+        : kind === 'vehicle' ? 'le véhicule entier' : kind === 'vehicle-logo' ? 'le logo' : 'le texte du badge';
     title.textContent = `Photographier ${itemLabel}`;
     Object.assign(title.style, { margin: '0 0 12px', fontSize: '20px' });
     const instruction = document.createElement('p');
     instruction.textContent = kind === 'plate'
-      ? 'Rapproche-toi : la plaque doit remplir le cadre, être nette et sans reflet.'
+      ? 'Rapproche-toi pour que la plaque remplisse le cadre, bien nette et sans reflet.'
       : kind === 'vehicle'
         ? 'Photographie le véhicule entier, de trois-quarts, avec une image nette et bien éclairée.'
         : kind === 'vehicle-badge'
-          ? 'Cadre de près le logo ou le badge où la marque et le modèle sont inscrits. Garde le texte net et lisible.'
-          : `Place ${itemLabel} dans le cadre, puis prends la photo.`;
+          ? 'Centre le nom de la marque ou du modèle dans le cadre orange.'
+          : kind === 'vehicle-logo'
+            ? 'Centre le logo de face et remplis le carré, sans couper les bords.'
+            : 'Place uniquement le numéro de clé dans le cadre orange, bien à plat.';
     Object.assign(instruction.style, { margin: '0 0 14px', color: '#555', fontWeight: '400' });
     const video = document.createElement('video');
     video.autoplay = true;
     video.playsInline = true;
     video.muted = true;
     Object.assign(video.style, {
-      display: 'block', width: '100%', maxHeight: '65vh', minHeight: '220px',
+      display: 'block', width: '100%', maxHeight: '50vh',
       objectFit: 'contain', borderRadius: '10px', background: '#111',
     });
     const videoFrame = document.createElement('div');
-    Object.assign(videoFrame.style, { position: 'relative', width: '100%' });
+    Object.assign(videoFrame.style, { position: 'relative', width: '100%', overflow: 'hidden' });
     videoFrame.append(video);
-    if (kind === 'plate') {
+    let cleanupGuide: (() => void) | undefined;
+    if (kind !== 'vehicle') {
       const guide = document.createElement('div');
       Object.assign(guide.style, {
-        position: 'absolute', left: '8%', right: '8%', top: '38%', height: '24%',
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
         border: '3px solid #ff8018', borderRadius: '10px', boxSizing: 'border-box',
         boxShadow: '0 0 0 999px rgba(0,0,0,.22)', pointerEvents: 'none',
       });
+      const positionGuide = () => {
+        if (!video.videoWidth || !video.videoHeight) return;
+        const scale = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
+        const frame = photoFrame(video.videoWidth, video.videoHeight, kind);
+        guide.style.width = Math.round(frame.width * scale) + 'px';
+        guide.style.height = Math.round(frame.height * scale) + 'px';
+      };
+      video.addEventListener('resize', positionGuide);
+      video.addEventListener('loadedmetadata', positionGuide);
+      window.addEventListener('resize', positionGuide);
+      cleanupGuide = () => window.removeEventListener('resize', positionGuide);
       videoFrame.append(guide);
     }
     const actions = document.createElement('div');
@@ -120,6 +115,7 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
     const finish = (photo: string | null, error?: Error) => {
       if (finished) return;
       finished = true;
+      cleanupGuide?.();
       stream?.getTracks().forEach((track) => track.stop());
       video.pause();
       video.srcObject = null;
@@ -149,16 +145,16 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
           }
           maxDimension = Math.round(maxDimension * 0.8);
         }
-        finish(null, new Error('La photo reste trop volumineuse après compression. Rapproche-toi de la plaque et reprends-la.'));
+        finish(null, new Error('La photo reste trop volumineuse après compression. Rapproche-toi du sujet et reprends-la.'));
       } catch {
         finish(null, new Error('La photo n’a pas pu être capturée. Réessaie ou saisis l’information manuellement.'));
       }
     });
-    video.addEventListener('loadedmetadata', () => { capture.disabled = false; }, { once: true });
+    video.addEventListener('loadeddata', () => { capture.disabled = false; }, { once: true });
 
     // Call getUserMedia directly in the click-triggered call stack so browsers
     // can show their camera permission prompt.
-    void navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+    void navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 }, height: { ideal: 1200 } }, audio: false })
       .then(async (cameraStream) => {
         if (finished) {
           cameraStream.getTracks().forEach((track) => track.stop());
@@ -201,31 +197,32 @@ export async function preparePhoto(asset: ImagePicker.ImagePickerAsset) {
     }
   }
 
-  // Keep the prepared image in cache only. It is used for OCR and the preview;
-  // the cloud register stores no image bytes.
-  const source = new File(asset.uri);
+  // Only cache-local camera files are removed. Never persist a source photo in the register.
   let maxDimension = 1600;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const scale = Math.min(1, maxDimension / Math.max(asset.width, asset.height));
-    const context = ImageManipulator.manipulate(asset.uri, {
-      maxWidth: maxDimension,
-      maxHeight: maxDimension,
-    });
-    context.resize({ width: Math.max(1, Math.round(asset.width * scale)) });
-    const rendered = await context.renderAsync();
-    const result = await rendered.saveAsync({
-      format: SaveFormat.JPEG,
-      compress: Math.max(0.5, 0.82 - attempt * 0.08),
-    });
-    const prepared = new File(result.uri);
-    if (prepared.size <= MAX_ENTRY_PHOTO_BYTES) {
-      if (source.uri !== prepared.uri) discardTemporaryPhoto(source.uri);
-      return prepared.uri;
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const context = ImageManipulator.manipulate(asset.uri, { maxWidth: maxDimension, maxHeight: maxDimension });
+      try {
+        const scale = Math.min(1, maxDimension / Math.max(asset.width, asset.height));
+        if (asset.width > 0 && asset.height > 0) context.resize({ width: Math.max(1, Math.round(asset.width * scale)) });
+        const rendered = await context.renderAsync();
+        try {
+          const result = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.86 - attempt * 0.08 });
+          const prepared = new File(result.uri);
+          if (prepared.size > 0 && prepared.size <= MAX_ENTRY_PHOTO_BYTES) return prepared.uri;
+          discardTemporaryPhoto(prepared.uri);
+        } finally {
+          rendered.release();
+        }
+      } finally {
+        context.release();
+      }
+      maxDimension = Math.round(maxDimension * 0.8);
     }
-    discardTemporaryPhoto(prepared.uri);
-    maxDimension = Math.round(maxDimension * 0.8);
+    throw new EntryPhotoReadError('too-large', 'La photo reste trop volumineuse après compression.');
+  } finally {
+    discardTemporaryPhoto(asset.uri);
   }
-  throw new EntryPhotoReadError('too-large', 'La photo reste trop volumineuse après compression. Rapproche-toi de la plaque et reprends-la.');
 }
 
 export function discardTemporaryPhoto(photoUri: string | null) {
@@ -244,17 +241,46 @@ export function discardTemporaryPhoto(photoUri: string | null) {
   }
 }
 
-export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Promise<string | null | VehicleRecognition> {
-  if (kind === 'key' || kind === 'vehicle-badge') {
-    const text = Platform.OS === 'web'
-      ? await readBrowserImageText(photoUri)
-      : (await recognizeText(photoUri)).text;
-    if (kind === 'key') return extractKeyNumber(text);
-    const recognized = extractVehicleMakeModel(text);
-    if (!recognized) {
-      throw new EntryPhotoReadError('no-badge-text', 'Aucune marque ou modèle lisible dans le logo ou le badge. Rapproche-toi du texte ou photographie le véhicule entier.');
+async function readLocalPhoto(uri: string, kind: LocalPhotoKind, selectedMake: string): Promise<PhotoResult> {
+  if (kind === 'vehicle-logo') {
+    try {
+      const match = readVehicleLogo(await readLogoPixels(uri));
+      if (match.detected || match.suggestions) return match;
+    } catch {
+      // The unmodified photo may still have readable brand lettering.
     }
-    return recognized;
+  }
+  // A wider second pass preserves lettering outside the guide and multi-line key tags.
+  let uncertain: PhotoResult | undefined;
+  const passes: TextPass[] = ['frame', 'full'];
+  if (kind === 'key') passes.push('digits');
+  for (const pass of passes) {
+    try {
+      const { text, confidence } = await readPhotoText(uri, kind, pass);
+      if (kind === 'key' && extractPlate(text)) return { detected: null, failure: 'no-key' };
+      if (confidence !== undefined && confidence < 35) continue;
+      const result = kind === 'key' ? readKeyTag(text) : readVehicleBadge(text, selectedMake, kind === 'vehicle-logo');
+      if (pass === 'digits' && !/^\d{1,6}$/.test(text.trim())) continue;
+      if (result.detected && (pass === 'digits' || (confidence !== undefined && confidence < 55))) {
+        const options = new Set([...(uncertain?.suggestions ?? []), result.detected]);
+        uncertain = { detected: null, failure: 'low-confidence', suggestions: [...options] };
+        continue;
+      }
+      if (uncertain && result.detected && kind === 'key' && !uncertain.suggestions?.includes(result.detected)) {
+        return { detected: null, failure: 'ambiguous', suggestions: [...(uncertain.suggestions ?? []), result.detected] };
+      }
+      if (result.detected || result.suggestions) return result;
+    } catch (error) {
+      if (error instanceof OcrTimeout) return { detected: null, failure: 'timeout' };
+      if (pass !== 'frame' || Platform.OS === 'web') return uncertain ?? { detected: null, failure: 'ocr-unavailable' };
+    }
+  }
+  return uncertain ?? { detected: null, failure: kind === 'key' ? 'no-key' : kind === 'vehicle-logo' ? 'no-logo' : 'no-badge-text' };
+}
+
+export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind, selectedMake = ''): Promise<PhotoResult> {
+  if (kind === 'key' || kind === 'vehicle-badge' || kind === 'vehicle-logo') {
+    return readLocalPhoto(photoUri, kind, selectedMake);
   }
 
   const label = kind === 'plate' ? 'la plaque' : 'la marque et le modèle';
@@ -274,21 +300,24 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Pr
           if (!response.ok) throw new Error('Photo inaccessible');
           return response.blob();
         })
-      : new Blob([await new File(photoUri).arrayBuffer()], { type: 'image/jpeg' });
+      // Expo fetch serializes File.bytes() directly. RN Blob cannot wrap an ArrayBuffer.
+      : new File(photoUri);
   } catch {
     throw new EntryPhotoReadError('invalid', `La photo temporaire est inaccessible. Reprends-la ou saisis ${label} manuellement.`);
   }
   if (!blob.type.startsWith('image/')) throw new EntryPhotoReadError('invalid', 'Le fichier temporaire n’est pas une image valide. Reprends la photo.');
-  if (blob.size === 0) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
+  if (!blob.size) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
   if (blob.size > MAX_ENTRY_PHOTO_BYTES) throw new EntryPhotoReadError('too-large', 'La photo dépasse la limite de 3 Mo. Rapproche-toi du sujet et reprends-la.');
 
   const body = new FormData();
   body.append('image', blob, kind === 'vehicle' ? 'vehicle.jpg' : 'plate.jpg');
   body.append('parking_id', cloudConfig.parkingId);
   body.append('task', kind);
-  const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body });
+  const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body, timeout: 16000 });
   if (error) {
-    const status = error.context instanceof Response ? error.context.status : undefined;
+    const status = typeof error.context?.status === 'number' ? error.context.status : undefined;
+    if (status === 429) return { detected: null, failure: 'rate-limit' };
+    if (status === 504 || error.context?.name === 'AbortError') return { detected: null, failure: 'timeout' };
     if (status === 401 || status === 403) {
       throw new EntryPhotoReadError('access', 'La session a expiré ou ce compte n’a pas accès au parking. Reconnecte-toi ou contacte un responsable.');
     }
@@ -298,23 +327,22 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Pr
     }
     throw new EntryPhotoReadError('connection', 'Impossible de joindre le service de lecture. Vérifie le réseau puis réessaie avec cette photo.');
   }
-  const plate = data && typeof data.plate === 'string' ? data.plate : null;
+  if (data?.reason === 'provider-access') return { detected: null, failure: 'provider-access' };
   if (kind === 'vehicle') {
-    if (data?.reason === 'model-unavailable') {
-      throw new EntryPhotoReadError('model-unavailable', 'La lecture de marque et modèle n’est pas activée pour le service. Saisis les informations manuellement.');
+    if (data?.reason === 'low-confidence') {
+      const suggestions = Array.isArray(data.suggestions) ? data.suggestions.slice(0, 3)
+        .map((item: VehicleRecognition) => vehicleValue(item?.makeModel, item?.model)).filter(Boolean) : [];
+      return { detected: null, failure: 'low-confidence', suggestions };
     }
-    if (data?.reason === 'no-vehicle') throw new EntryPhotoReadError('no-vehicle', 'Aucun véhicule n’a été reconnu. Photographie le véhicule entier, de trois-quarts, avec plus de lumière.');
-    if (data?.reason === 'low-confidence') throw new EntryPhotoReadError('low-confidence', 'La marque ou le modèle reste incertain. Reprends une photo nette du véhicule entier.');
-    if (data?.reason === 'ambiguous') throw new EntryPhotoReadError('ambiguous', 'Plusieurs véhicules ont été reconnus. Cadre un seul véhicule.');
-    if (data?.reason === 'invalid-response') throw new EntryPhotoReadError('service', 'Le service a renvoyé un résultat invalide. Réessaie ou saisis les informations manuellement.');
-    const makeModel = typeof data?.makeModel === 'string' ? data.makeModel.trim() : '';
-    const model = typeof data?.model === 'string' ? data.model.trim() : null;
-    if (!makeModel || makeModel.length > 80 || (model && model.length > 80)) {
-      throw new EntryPhotoReadError('no-vehicle', 'La marque et le modèle n’ont pas été reconnus. Saisis-les manuellement.');
+    if (['model-unavailable', 'no-vehicle', 'ambiguous'].includes(data?.reason)) {
+      return { detected: null, failure: data.reason };
     }
-    return { makeModel, model };
+    const detected = vehicleValue(data?.makeModel, data?.model);
+    if (!detected || data.reason !== 'recognized') return { detected: null, failure: 'service' };
+    return { detected };
   }
 
+  const plate = data && typeof data.plate === 'string' ? data.plate : null;
   if (data?.error) throw new EntryPhotoReadError('service', 'Le service de lecture a refusé la demande. Tu peux réessayer ou saisir la plaque manuellement.');
   if (data?.reason === 'no-plate') throw new EntryPhotoReadError('no-plate', 'Aucune plaque n’a été détectée. Rapproche-toi et cadre une seule plaque bien de face.');
   if (data?.reason === 'low-confidence') throw new EntryPhotoReadError('low-confidence', 'La plaque est visible, mais les caractères restent incertains. Rapproche-toi, stabilise le téléphone et évite les reflets.');
@@ -326,7 +354,7 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind): Pr
   if (plate !== null && !/^[A-Z0-9]{1,32}$/.test(plate)) {
     throw new EntryPhotoReadError('invalid', 'Le service a renvoyé un résultat invalide. Tu peux réessayer ou saisir la plaque manuellement.');
   }
-  return plate;
+  return plate ? { detected: plate } : { detected: null, failure: 'no-plate' };
 }
 
 export async function recoverCameraDraft() {
@@ -340,10 +368,11 @@ export async function recoverCameraDraft() {
   const saved = draft === 'pending-photo' ? '' : JSON.parse(draft);
   return {
     previousPlate: typeof saved === 'string' ? saved : saved.plate,
-    details: typeof saved === 'string' ? detailsForm() : detailsForm(saved.details),
+    details: typeof saved === 'string' ? detailsForm() : { ...detailsForm(saved.details), ...(typeof saved.details?.model === 'string' && { model: saved.details.model }) },
     kind: saved?.kind === 'key' ? 'key' as const
       : saved?.kind === 'vehicle' ? 'vehicle' as const
-        : saved?.kind === 'vehicle-badge' ? 'vehicle-badge' as const : 'plate' as const,
+        : saved?.kind === 'vehicle-logo' ? 'vehicle-logo' as const
+          : saved?.kind === 'vehicle-badge' ? 'vehicle-badge' as const : 'plate' as const,
     attempts: Number.isInteger(saved?.attempts) ? Math.min(99, Math.max(1, saved.attempts)) : 1,
     photos: (saved?.photos ?? {}) as EntryPhotos,
     photoUri: await preparePhoto(asset),

@@ -5,6 +5,7 @@ import { Choice, Panel } from './BillingPanels';
 import type { CloudRegister, ParkingAccess } from './cloudRegister';
 import { ActivityTextInput as TextInput } from './sessionActivity';
 import { COLORS } from './theme';
+import { photoMetrics } from './photoMetrics';
 
 export type ParkingProfile = {
   displayName: string;
@@ -47,6 +48,7 @@ export function ProfilePanel({ profile, cloud, onClose, onSignOut, onOpenAudit }
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [showPhotoMetrics, setShowPhotoMetrics] = useState(false);
 
   async function savePassword() {
     if (!cloud || passwordBusy) return;
@@ -81,6 +83,14 @@ export function ProfilePanel({ profile, cloud, onClose, onSignOut, onOpenAudit }
         </View>
       </View>
       {onOpenAudit && <Choice label="Journal des suppressions" onPress={onOpenAudit} />}
+      {!changingPassword && <Choice label={showPhotoMetrics ? 'Masquer les statistiques photo' : 'Statistiques de lecture des photos'}
+        onPress={() => setShowPhotoMetrics(!showPhotoMetrics)} />}
+      {!changingPassword && showPhotoMetrics && <View style={styles.card}>
+        <Text style={styles.detail}>Depuis l’ouverture sur cet appareil · {photoMetrics().length ? 'Les préremplissages restent à vérifier.' : 'Aucune lecture.'}</Text>
+        {photoMetrics().map((row) => <Text key={row.subject} style={styles.detail}>
+          {row.subject} · {row.filled}/{row.reads} préremplis · {row.assisted} à confirmer · {row.failures} échecs · {row.meanMs} ms en moyenne
+        </Text>)}
+      </View>}
       {cloud && !changingPassword && <Choice label="Changer le mot de passe" onPress={() => {
         setPasswordError('');
         setPasswordSuccess('');

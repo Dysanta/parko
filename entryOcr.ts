@@ -1,18 +1,23 @@
-import { normalizeReference, validKey } from './vehicleDetails';
+import { validKey, VEHICLE_MAKES } from './vehicleDetails';
 import { VEHICLE_CATALOG } from './vehicleCatalog';
 
-export type EntryPhotoKind = 'plate' | 'key' | 'vehicle' | 'vehicle-badge';
+export type EntryPhotoKind = 'plate' | 'key' | 'vehicle' | 'vehicle-logo' | 'vehicle-badge';
 export type StoredEntryPhotoKind = 'plate' | 'key';
 export type EntryPhotoFailure = 'unavailable' | 'too-large' | 'connection' | 'access' | 'service' | 'invalid'
-  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'no-badge-text' | 'model-unavailable';
+  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'no-badge-text' | 'model-unavailable'
+  | 'no-logo' | 'no-key' | 'ocr-unavailable' | 'timeout' | 'rate-limit' | 'provider-access';
 export type EntryPhoto = {
-  uri: string;
+  uri: string | null;
   attempts: number;
-  status: 'reading' | 'success' | 'unreadable' | 'manual' | 'error';
+  status: 'reading' | 'success' | 'unreadable' | 'error';
   failure?: EntryPhotoFailure;
+  suggestions?: PhotoValue[];
+  needsConfirmation?: boolean;
 };
 export type EntryPhotos = Partial<Record<EntryPhotoKind, EntryPhoto>>;
 
+export type PhotoValue = string | VehicleRecognition;
+export type PhotoResult = { detected: PhotoValue | null; suggestions?: PhotoValue[]; failure?: EntryPhotoFailure };
 export type VehicleRecognition = { makeModel: string; model: string | null };
 
 function normalizedText(text: string) {
@@ -34,56 +39,139 @@ export function extractPlate(text: string) {
   return unique(Array.from(normalizedText(text).matchAll(pattern), ([, plate]) => plate.replace(/[^A-Z0-9]/g, '')));
 }
 
+// A key is an identifier. In particular, leading zeroes are significant.
+export function readKeyTag(text: string): PhotoResult {
+  const labeled = new Set<string>();
+  const bare = new Set<string>();
+  const prefix = /^(?:(?:N(?:UMERO|[°O.]?)\s*(?:DE\s+)?)?CLE|KEY)(?:\s*(?:NUMBER|N[°O.]?))?(?=[\s:#-]|\d|$)[\s:#-]*|^(?:N(?:UMERO|[°O.]?)|#)(?=[\s:#-]|\d)[\s:#-]*/;
+  let nextIsKey = false;
+  const lines = normalizedText(text).split('\n');
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const value = line.replace(prefix, '');
+    const explicit: boolean = value !== line || nextIsKey;
+    nextIsKey = !value && explicit;
+    if (!value || extractPlate(value)) continue;
+    const tokens = /^(?:\d\s+)+\d$/.test(value) ? [value.replace(/\s/g, '')] : value.split(/\s+/);
+    if (!explicit && tokens.length > 3) continue;
+    for (const token of tokens) {
+      if (!validKey(token) || !/\d/.test(token)) continue;
+      if (!explicit && !/^(?:[A-Z]{0,2}-?)?\d{1,6}[A-Z]?$/.test(token)
+        && !/^[OIL0-9]{1,6}$/.test(token)) continue;
+      (explicit ? labeled : bare).add(token);
+    }
+  }
+  if (!labeled.size && (bare.size > 3 || lines.length > 6 || extractPlate(text))) return { detected: null, failure: 'no-key' };
+  const keys = [...(labeled.size ? labeled : bare)];
+  if (!keys.length) return { detected: null, failure: 'no-key' };
+  // Never silently change an alphanumeric key (O07 vs 007, I2 vs 12).
+  const options = new Set(keys);
+  for (const key of keys) {
+    if (/^[OIL0-9]+$/.test(key)) options.add(key.replace(/O/g, '0').replace(/[IL]/g, '1'));
+  }
+  if (options.size > 1) return { detected: null, failure: 'ambiguous', suggestions: [...options].slice(0, 5) };
+  return { detected: keys[0] };
+}
+
 export function extractKeyNumber(text: string) {
-  const normalized = normalizedText(text);
-  const keyLabel = '(?:N(?:UMERO|[°ºO.]|[ \\t]+DE)?[ \\t]*(?:DE[ \\t]+)?CLE(?:[ \\t]+N[°ºO.]?)?|CLE(?:[ \\t]+N[°ºO.]?)?|KEY(?:[ \\t]+(?:NO\\.?|NUMBER))?)';
-  const labelPattern = new RegExp(`^[ \\t]*${keyLabel}[ \\t:#\\n-]+([A-Z0-9][A-Z0-9-]{0,31})[ \\t]*$`, 'gm');
-  const labeled = Array.from(normalized.matchAll(labelPattern), ([, value]) => normalizeReference(value));
-  if (labeled.length) return unique(labeled);
-  const lines = normalized.split('\n').map((line) => line.trim()).filter(Boolean);
-  const standalone = lines.length === 1 ? lines[0].replace(/^(?:N[°O.]|#)[ \t:]*/, '') : '';
-  return /[0-9]/.test(standalone) && validKey(standalone) ? standalone : null;
+  return readKeyTag(text).detected;
 }
 
 function catalogText(value: string) {
   return normalizedText(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-function containsCatalogPhrase(text: string, value: string) {
-  const phrase = catalogText(value);
-  return !!phrase && ` ${text} `.includes(` ${phrase} `);
+const makeAliases = new Map([
+  ['VW', 'Volkswagen'], ['V W', 'Volkswagen'], ['MERCEDES', 'Mercedes-Benz'],
+  ['MERCEDESBENZ', 'Mercedes-Benz'], ['BENZ', 'Mercedes-Benz'], ['B M W', 'BMW'],
+  ['LANDROVER', 'Land Rover'], ['ALFAROMEO', 'Alfa Romeo'],
+]);
+const carMakes = new Set(VEHICLE_MAKES.map(catalogText));
+const makes = new Map(VEHICLE_CATALOG.map(({ name }) => [catalogText(name), name]));
+const models = new Map<string, VehicleRecognition[]>();
+let longestPhrase = 1;
+for (const [alias, name] of makeAliases) makes.set(alias, name);
+
+function indexModels() {
+  if (models.size) return;
+  for (const { name, models: names } of VEHICLE_CATALOG) {
+    for (const model of names) {
+      const key = catalogText(model);
+      if (key.length < 2 || key === catalogText(name)) continue;
+      longestPhrase = Math.max(longestPhrase, key.split(' ').length);
+      const list = models.get(key) ?? [];
+      if (!list.some((item) => item.makeModel === name)) list.push({ makeModel: name, model });
+      models.set(key, list);
+    }
+  }
 }
 
-export function extractVehicleMakeModel(text: string): VehicleRecognition | null {
-  const normalized = catalogText(text);
-  if (!normalized) return null;
+export function canonicalMake(name: string) {
+  return makes.get(catalogText(name)) ?? name.trim();
+}
 
-  const makeMatches = VEHICLE_CATALOG
-    .filter(({ name }) => containsCatalogPhrase(normalized, name))
-    .sort((left, right) => catalogText(right.name).length - catalogText(left.name).length);
-  const makeNames = makeMatches.filter((match, index) => !makeMatches.slice(0, index).some((longer) =>
-    containsCatalogPhrase(catalogText(longer.name), match.name)));
+export function vehicleValue(make: unknown, model: unknown): VehicleRecognition | null {
+  if (typeof make !== 'string' || (model != null && typeof model !== 'string')) return null;
+  const makeModel = canonicalMake(make);
+  const value = model?.trim() || null;
+  if (!makeModel || [makeModel, value].filter(Boolean).join(' · ').length > 100) return null;
+  return { makeModel, model: value };
+}
 
-  let make = makeNames.length === 1 ? makeNames[0] : null;
-  let model: string | null = null;
-  if (!make && makeNames.length === 0) {
-    const modelMatches = VEHICLE_CATALOG.flatMap((item) => item.models
-      .filter((candidate) => catalogText(candidate).length >= 3 && containsCatalogPhrase(normalized, candidate))
-      .map((candidate) => ({ make: item, model: candidate })))
-      .sort((left, right) => catalogText(right.model).length - catalogText(left.model).length);
-    const longestLength = catalogText(modelMatches[0]?.model ?? '').length;
-    const longestModels = modelMatches.filter(({ model: candidate }) => catalogText(candidate).length === longestLength);
-    const matchedMakes = new Map(longestModels.map(({ make: item }) => [item.name, item]));
-    if (matchedMakes.size === 1) {
-      make = [...matchedMakes.values()][0];
-      model = longestModels.find(({ make: item }) => item.name === make?.name)?.model ?? null;
+export function readVehicleBadge(text: string, selectedMake = '', logoOnly = false): PhotoResult {
+  const words = catalogText(text).split(' ').filter(Boolean).slice(0, 40);
+  if (!words.length) return { detected: null, failure: 'no-badge-text' };
+  indexModels();
+  const explicit = new Set<string>();
+  const remaining: string[] = [];
+  // Consume complete make names before looking for models (e.g. Mercedes-Benz).
+  for (let i = 0; i < words.length;) {
+    let matched = false;
+    for (let count = Math.min(5, words.length - i); count > 0; count--) {
+      const key = words.slice(i, i + count).join(' ');
+      const make = makes.get(key);
+      if (!make || /^\d+$/.test(key) || key.length < 2) continue;
+      if (models.has(key) && !carMakes.has(catalogText(make)) && !makeAliases.has(key)) continue;
+      explicit.add(make);
+      i += count;
+      matched = true;
+      break;
     }
-  } else if (make) {
-    const modelMatches = make.models
-      .filter((candidate) => catalogText(candidate).length >= 2 && containsCatalogPhrase(normalized, candidate))
-      .sort((left, right) => catalogText(right).length - catalogText(left).length);
-    model = modelMatches[0] ?? null;
+    if (!matched) remaining.push(words[i++]);
   }
+  const preferred = canonicalMake(selectedMake);
+  const choices: VehicleRecognition[] = [];
+  // Reflections on a symbol sometimes look like a two-character model.
+  // Only explicit make lettering can complement the contour matcher.
+  for (let i = 0; !logoOnly && i < remaining.length;) {
+    let found = false;
+    for (let count = Math.min(longestPhrase, remaining.length - i); count > 0; count--) {
+      const key = remaining.slice(i, i + count).join(' ');
+      const compact = /^[A-Z]{1,2} \d{1,3}$/.test(key) ? key.replace(' ', '') : key;
+      let matches = models.get(compact) ?? [];
+      if (explicit.size) matches = matches.filter((match) => explicit.has(match.makeModel));
+      else if (preferred && matches.some((match) => match.makeModel === preferred)) {
+        matches = matches.filter((match) => match.makeModel === preferred);
+      } else if (key.length < 3 && !/\d/.test(key)) continue;
+      if (!matches.length) continue;
+      choices.push(...matches);
+      i += count;
+      found = true;
+      break;
+    }
+    if (!found) i++;
+  }
+  for (const makeModel of explicit) {
+    if (!choices.some((match) => match.makeModel === makeModel)) choices.push({ makeModel, model: null });
+  }
+  const candidates = [...new Set(choices)].sort((a, b) =>
+    Number(carMakes.has(catalogText(b.makeModel))) - Number(carMakes.has(catalogText(a.makeModel))));
+  if (candidates.length === 1) return { detected: candidates[0] };
+  if (candidates.length > 1) return { detected: null, failure: 'ambiguous', suggestions: candidates.slice(0, 5) };
+  return { detected: null, failure: 'no-badge-text' };
+}
 
-  return make ? { makeModel: make.name, model } : null;
+export function extractVehicleMakeModel(text: string, selectedMake = '') {
+  return readVehicleBadge(text, selectedMake).detected;
 }
