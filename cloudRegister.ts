@@ -6,7 +6,7 @@ import type { VehicleDetails } from './vehicleDetails';
 import { isLoopbackSupabase, registerMode } from './registerEnvironment';
 import type { StoredEntryPhotoKind } from './entryOcr';
 import { secureAuthStorage } from './secureAuthStorage';
-import { readEntryAgentNamesInBatches, type EntryAgentNameRow } from './entryAgentNames';
+import { readEntryAgentNamesInBatches, UNKNOWN_ENTRY_AGENT, type EntryAgentNameRow } from './entryAgentNames';
 
 export type Vehicle = VehicleDetails & {
   id: string;
@@ -148,7 +148,7 @@ export async function readCloudRegister(
   }
 
   let agentNames = new Map<string, string>();
-  let missingAgentName = 'Utilisateur Parko';
+  let missingAgentName = UNKNOWN_ENTRY_AGENT;
   try {
     agentNames = await readEntryAgentNamesInBatches(visits.map(({ id }) => id), async (visitIds) => {
       const result = await client.rpc('read_parking_entry_agent_names', {

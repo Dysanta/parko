@@ -1,5 +1,7 @@
 export type EntryAgentNameRow = { visit_id: string; display_name: string };
 
+export const UNKNOWN_ENTRY_AGENT = 'Agent non renseigné';
+
 export async function readEntryAgentNamesInBatches(
   visitIds: readonly string[],
   readBatch: (visitIds: string[]) => Promise<readonly EntryAgentNameRow[]>,

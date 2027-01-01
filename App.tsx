@@ -47,6 +47,7 @@ import { Choice, StatementPanel, VisitBillingPanel, type BillingAction } from '.
 import { EditVehiclePanel, ExitReportPanel, VehicleDetailsFields } from './VehiclePanels';
 import { DEFAULT_CAPACITY, detailsForm, normalizeReference, validKey, validLoadingNote, validParkingPosition, type DetailsForm } from './vehicleDetails';
 import { Reports } from './Reports';
+import { UNKNOWN_ENTRY_AGENT } from './entryAgentNames';
 import { LoadingNotePanel } from './LoadingNotePanel';
 import { applyLocalRelease, assertLocalVisitNotReserved, changeReleaseConfirmationDate, confirmCloudRelease, findLoadingDocumentsForFilter, readReleaseDocument, withLocalRelease, withLocalReleaseWrite } from './loadingDocuments';
 import { loadLocalRegister, RECOVERY_KEY, STORAGE_KEY, withLocalRegisterWrite } from './localRegister';
@@ -1745,7 +1746,7 @@ function VehicleCard({
           {vehicle.loadingNote && <Text style={styles.vehicleEntry}>Bon · {vehicle.loadingNote}</Text>}
           {isVisitIncomplete(vehicle) && <Text style={styles.vehicleIncomplete}>Fiche à compléter</Text>}
           <Text style={styles.vehicleEntry}>Entrée · {formatDateTime(vehicle.entryAt, vehicle.entryTimeKnown)}</Text>
-          <Text style={styles.vehicleEntry}>Enregistré par · {vehicle.entryAgentName || 'Utilisateur Parko'}</Text>
+          <Text style={styles.vehicleEntry}>Enregistré par · {vehicle.entryAgentName?.trim() || UNKNOWN_ENTRY_AGENT}</Text>
           {vehicle.exitAt && (
             <Text style={styles.vehicleEntry}>Sortie · {formatDateTime(vehicle.exitAt, vehicle.exitTimeKnown)}</Text>
           )}

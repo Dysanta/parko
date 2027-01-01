@@ -1,5 +1,6 @@
 import { billingDate, formatEuros, SERVICES } from './billing';
 import type { Vehicle } from './cloudRegister';
+import { UNKNOWN_ENTRY_AGENT } from './entryAgentNames';
 import { normalizeReference } from './vehicleDetails';
 
 export const VEHICLE_REPORT_FIELDS = [
@@ -65,7 +66,7 @@ export function vehicleReportRow(visit: Vehicle, asOf: number) {
       `${performedOn} · ${SERVICES[kind].label} · ${formatEuros(SERVICES[kind].cents)} HT`,
     ).join(' / '),
     photo: (visit.hasPhoto ?? !!visit.photoUri) ? 'Oui' : 'Non',
-    entryAgent: visit.entryAgentName || 'Utilisateur Parko',
+    entryAgent: visit.entryAgentName?.trim() || UNKNOWN_ENTRY_AGENT,
     exitAgent: visit.exitAgentId ?? '',
     id: visit.id,
   };
