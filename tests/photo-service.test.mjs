@@ -15,43 +15,10 @@ function load(file, modules = {}, globals = {}) {
   return exports;
 }
 
-const vehicle = load('supabase/functions/_shared/vehicle-recognition-result');
 const plate = load('supabase/functions/_shared/plate-recognition-result');
 const parking = '10000000-0000-4000-8000-000000000001';
-const first = { make: 'Renault', model: 'Clio', score: 0.93 };
-const second = { make: 'Renault', model: 'Captur', score: 0.45 };
-const car = (...predictions) => ({ vehicle: { props: { make_model: predictions } } });
-const classify = (rows) => vehicle.classifyVehicleRecognitionResults(rows, 0.8);
 
-test('MMC supports both response formats, one vehicle with multiple predictions and multiple vehicles', () => {
-  assert.deepEqual(classify([car(second, first, first)]), {
-    reason: 'recognized', confidence: 0.93, candidateCount: 2, makeModel: 'Renault', model: 'Clio',
-  });
-  assert.equal(classify([{ model_make: [first] }]).model, 'Clio');
-  assert.equal(classify([{ model_make: first }]).makeModel, 'Renault');
-  assert.equal(classify([car(first), car(first)]).reason, 'ambiguous');
-  assert.equal(classify([car(first), { vehicle: {} }]).reason, 'ambiguous');
-  assert.equal(classify([car(first), { plate: {} }]).model, 'Clio');
-  assert.equal(classify([{ vehicle: { props: {} } }]).reason, 'model-unavailable');
-  assert.equal(classify([{ plate: {} }]).reason, 'no-vehicle');
-  assert.equal(classify([]).reason, 'no-vehicle');
-  assert.equal(classify(undefined).reason, 'invalid-response');
-  assert.equal(vehicle.vehicleConfidenceThreshold('0.92'), 0.92);
-  for (const invalid of ['0', '2', 'NaN', '', undefined]) assert.equal(vehicle.vehicleConfidenceThreshold(invalid), 0.8);
-});
-
-test('close scores and weak matches require review and only return sanitized suggestions', () => {
-  const close = classify([car({ ...second, score: 0.9 }, first)]);
-  assert.equal(close.reason, 'low-confidence');
-  assert.equal(close.model, null);
-  assert.equal(close.suggestions[0].model, 'Clio');
-  assert.deepEqual(classify([car(second)]).suggestions, [{ makeModel: 'Renault', model: 'Captur' }]);
-  for (const bad of [{ score: 2 }, { score: NaN }, { make: 'Unknown' }, { make: 'X'.repeat(81) }]) {
-    assert.equal(classify([car({ ...first, ...bad })]).makeModel, null);
-  }
-});
-
-function edge({ response = { results: [car(first)] }, status = 200, allowed = true } = {}) {
+function edge({ response = { results: [{ plate: 'AB-123-CD', score: 0.9 }] }, status = 200, allowed = true } = {}) {
   let handler;
   const logs = [];
   const calls = [];
@@ -64,7 +31,6 @@ function edge({ response = { results: [car(first)] }, status = 200, allowed = tr
   load('supabase/functions/recognize-plate/index', {
     'npm:@supabase/supabase-js@2': { createClient: () => client },
     '../_shared/plate-recognition-result.ts': plate,
-    '../_shared/vehicle-recognition-result.ts': vehicle,
   }, {
     Deno: { env: { get: (name) => env[name] }, serve: (h) => { handler = h; } },
     console: { info: (line) => logs.push(JSON.parse(line)) },
@@ -83,30 +49,102 @@ function edge({ response = { results: [car(first)] }, status = 200, allowed = tr
   return { send, calls, logs };
 }
 
-test('Edge sends vehicle detection config only for vehicles and logs no personal data', async () => {
+test('Edge sends only the plate image and region for both current and legacy plate requests', async () => {
   const { send, calls, logs } = edge();
-  assert.equal((await (await send('vehicle')).json()).model, 'Clio');
-  assert.equal(calls[0].body.get('mmc'), 'true');
-  assert.deepEqual(JSON.parse(calls[0].body.get('config')), { detection_mode: 'vehicle' });
-  assert.equal(calls[0].body.get('upload').name, 'vehicle.jpg');
-  assert.equal(calls[0].body.has('parking_id'), false);
-  assert.ok(calls[0].signal instanceof AbortSignal);
+  for (const task of ['plate', undefined]) {
+    assert.equal((await (await send(task)).json()).plate, 'AB123CD');
+  }
+  assert.equal(calls.length, 2);
+  for (const { body, signal } of calls) {
+    assert.deepEqual([...body.keys()].sort(), ['regions', 'upload']);
+    assert.equal(body.get('regions'), 'fr');
+    assert.equal(body.get('upload').name, 'plate.jpg');
+    assert.ok(signal instanceof AbortSignal);
+  }
   assert.deepEqual(Object.keys(logs[0]).sort(), ['elapsedMs', 'event', 'reason', 'status', 'task']);
-  const legacy = edge({ response: { results: [{ plate: 'AB-123-CD', score: 0.9 }] } });
-  assert.equal((await (await legacy.send()).json()).plate, 'AB123CD');
-  assert.equal(legacy.calls[0].body.get('regions'), 'fr');
-  assert.equal(legacy.calls[0].body.has('mmc'), false);
-  assert.equal(legacy.calls[0].body.has('config'), false);
-  assert.ok(!JSON.stringify(legacy.logs).includes('AB123CD'));
+  assert.ok(!JSON.stringify(logs).includes('AB123CD'));
 });
 
-test('Edge enforces parking access before sending and never forwards a key, badge or logo', async () => {
+test('Edge rejects retired vehicle requests and all local photo types before contacting the provider', async () => {
+  const { send, calls } = edge();
+  for (const task of ['vehicle', 'key', 'vehicle-badge', 'vehicle-logo']) {
+    assert.equal((await send(task)).status, 400, task);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('Edge enforces parking access and reports provider errors for plates', async () => {
   const denied = edge({ allowed: false });
-  assert.equal((await denied.send('vehicle')).status, 403);
-  for (const task of ['key', 'vehicle-badge', 'vehicle-logo']) assert.equal((await denied.send(task)).status, 400);
+  assert.equal((await denied.send('plate')).status, 403);
   assert.equal(denied.calls.length, 0);
-  assert.equal((await edge({ status: 429 }).send('vehicle')).status, 429);
-  assert.equal((await (await edge({ status: 403 }).send('vehicle')).json()).reason, 'provider-access');
+  assert.equal((await edge({ status: 429 }).send('plate')).status, 429);
+  assert.equal((await (await edge({ status: 403 }).send('plate')).json()).reason, 'provider-access');
+});
+
+test('web uploads only plates and reads keys, logos, make and model lettering locally', async () => {
+  const calls = [];
+  const functions = {
+    async invoke(name, { body }) {
+      calls.push([name, body.get('task'), body.get('image').name]);
+      return { data: { plate: 'AB123CD' } };
+    },
+  };
+  const { readEntryPhoto } = load('registerCamera', {
+    'react-native': { Platform: { OS: 'web' } },
+    './registerEnvironment': { registerStorageKey: (s) => s },
+    './cloudRegister': { cloudConfig: { parkingId: parking, client: { functions } } },
+    './photoBlob': load('photoBlob'),
+    './photoMetrics': load('photoMetrics'),
+    './entryOcr': load('entryOcr', {
+      './vehicleDetails': load('vehicleDetails'),
+      './vehicleCatalog': { VEHICLE_CATALOG: [{ name: 'Peugeot', models: ['208'] }] },
+    }),
+    './localPhotoReader': { readPhotoText: async (text) => ({ text }), readLogoPixels: async () => new Uint8Array() },
+    './vehicleLogo': { readVehicleLogo: () => ({ detected: { makeModel: 'Peugeot', model: null } }) },
+  });
+  const image = 'data:image/jpeg;base64,/9j/2Q==';
+  await assert.rejects(readEntryPhoto(image, 'vehicle'), { reason: 'invalid' });
+  assert.equal((await readEntryPhoto('007', 'key')).detected, '007');
+  assert.deepEqual((await readEntryPhoto(image, 'vehicle-logo')).detected, { makeModel: 'Peugeot', model: null });
+  assert.deepEqual((await readEntryPhoto('PEUGEOT', 'vehicle-badge')).detected, { makeModel: 'Peugeot', model: null });
+  assert.deepEqual((await readEntryPhoto('208', 'vehicle-badge', 'Peugeot')).detected, { makeModel: 'Peugeot', model: '208' });
+  assert.deepEqual(calls, []);
+  assert.equal((await readEntryPhoto(image, 'plate')).detected, 'AB123CD');
+  assert.deepEqual(calls, [['recognize-plate', 'plate', 'plate.jpg']]);
+});
+
+test('Android recovery keeps form fields but discards a retired capture and any obsolete pending review', async () => {
+  const deleted = [];
+  const saved = {
+    kind: 'vehicle', plate: 'AB123CD', details: { keyNumber: '007', makeModel: 'Peugeot', model: '208' },
+    photos: { vehicle: { uri: 'file:///cache/old.jpg', needsConfirmation: true }, key: { uri: null, status: 'success' } },
+  };
+  const { recoverCameraDraft } = load('registerCamera', {
+    'react-native': { Platform: { OS: 'android' } },
+    './registerEnvironment': { registerStorageKey: (s) => s },
+    './vehicleDetails': load('vehicleDetails'),
+    './photoMetrics': load('photoMetrics'),
+    '@react-native-async-storage/async-storage': {
+      getItem: async () => JSON.stringify(saved), removeItem: async () => {},
+    },
+    'expo-image-picker': { getPendingResultAsync: async () => ({ assets: [{ uri: 'file:///cache/current.jpg' }] }) },
+    'expo-file-system': {
+      Paths: { cache: { uri: 'file:///cache/' } },
+      File: class {
+        constructor(uri) { this.uri = uri; }
+        exists = true;
+        delete() { deleted.push(this.uri); }
+      },
+    },
+  });
+  const draft = await recoverCameraDraft();
+  assert.equal(draft.kind, null);
+  assert.equal(draft.photoUri, null);
+  assert.equal(draft.previousPlate, saved.plate);
+  assert.equal(draft.details.keyNumber, '007');
+  assert.equal(draft.details.model, '208');
+  assert.deepEqual(draft.photos, { key: saved.photos.key });
+  assert.deepEqual(deleted.sort(), ['file:///cache/current.jpg', 'file:///cache/old.jpg']);
 });
 
 test('Android and iOS send the Expo File using the SDK multipart encoder, without an ArrayBuffer Blob', async () => {
@@ -129,7 +167,8 @@ test('Android and iOS send the Expo File using the SDK multipart encoder, withou
       assert.equal(form.get('parking_id'), parking);
       assert.equal(form.get('image').type, 'image/jpeg');
       assert.equal(form.get('image').size, 4);
-      return { data: form.get('task') === 'vehicle' ? classify([car(first)]) : { plate: 'AB123CD' } };
+      assert.equal(form.get('task'), 'plate');
+      return { data: { plate: 'AB123CD' } };
     },
   };
   for (const OS of ['android', 'ios']) {
@@ -137,10 +176,8 @@ test('Android and iOS send the Expo File using the SDK multipart encoder, withou
       'expo-file-system': { File: Capture },
       'react-native': { Platform: { OS } },
       './registerEnvironment': { registerStorageKey: (s) => s },
-      './entryOcr': { vehicleValue: (makeModel, model) => ({ makeModel, model }) },
       './cloudRegister': { cloudConfig: { parkingId: parking, client: { functions } } },
     }, { FormData: NativeForm });
-    assert.equal((await readEntryPhoto('file:///cache/capture.jpg', 'vehicle')).detected.model, 'Clio');
     assert.equal((await readEntryPhoto('file:///cache/capture.jpg', 'plate')).detected, 'AB123CD');
   }
 });

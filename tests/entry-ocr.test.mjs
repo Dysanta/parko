@@ -86,15 +86,15 @@ test('a new key or failed retake needs a decision and cannot silently validate a
   assert.equal(resolvePhoto(fields, 'plate', { detected: null, failure: 'timeout' }, 'tmp', 1).photo.uri, 'tmp');
 });
 
-test('logo and vehicle readings preserve a known model until a conflicting proposal is accepted', () => {
+test('logo and badge readings preserve a known model until a conflicting proposal is accepted', () => {
   const same = resolvePhoto(fields, 'vehicle-logo', readVehicleBadge('Peugeot'), 'tmp', 1);
   assert.deepEqual(same.fields, fields);
   assert.equal(same.photo.uri, null);
   for (const text of ['RENAULT', 'PEUGEOT 308']) {
-    const result = resolvePhoto(fields, 'vehicle', readVehicleBadge(text), 'tmp', 1);
+    const result = resolvePhoto(fields, 'vehicle-badge', readVehicleBadge(text), 'tmp', 1);
     assert.deepEqual(result.fields, fields);
     assert.ok(result.photo.needsConfirmation);
-    const accepted = acceptPhotoValue(fields, 'vehicle', result.photo.suggestions[0]);
+    const accepted = acceptPhotoValue(fields, 'vehicle-badge', result.photo.suggestions[0]);
     assert.equal(accepted.details.model, text === 'RENAULT' ? '' : '308');
   }
 });

@@ -472,11 +472,15 @@ function AuthenticatedParking({ cloud, user, onSignOut }: {
   );
 }
 
-const vehiclePhotoKinds = ['vehicle', 'vehicle-logo', 'vehicle-badge'] as const;
+const makeModelPhotoKinds = ['vehicle-logo', 'vehicle-badge'] as const;
 
-function clearPhotoGroup(photos: EntryPhotos, kind: EntryPhotoKind, keepUri?: string) {
+function photoGroup(kind: EntryPhotoKind) {
+  return kind === 'plate' || kind === 'key' ? [kind] : makeModelPhotoKinds;
+}
+
+function clearPhotos(photos: EntryPhotos, kinds: readonly EntryPhotoKind[], keepUri?: string) {
   const next = { ...photos };
-  for (const key of kind === 'plate' || kind === 'key' ? [kind] : vehiclePhotoKinds) {
+  for (const key of kinds) {
     const uri = next[key]?.uri;
     if (uri && uri !== keepUri) discardTemporaryPhoto(uri);
     delete next[key];
@@ -652,16 +656,21 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
     void cameraRecovery.current
       .then(async (draft) => {
         if (!isMounted || !draft) return;
-        const { fields, photo } = await processEntryPhoto(
-          { plate: draft.previousPlate || '', details: draft.details }, draft.kind, draft.photoUri, draft.attempts);
-        const previous = clearPhotoGroup(draft.photos, draft.kind, draft.photoUri);
-        if (!isMounted) {
-          discardTemporaryPhoto(photo.uri);
-          return;
+        let fields: EntryFields = { plate: draft.previousPlate || '', details: draft.details };
+        let photos = draft.photos;
+        if (draft.kind) {
+          const result = await processEntryPhoto(fields, draft.kind, draft.photoUri, draft.attempts);
+          const previous = clearPhotos(photos, photoGroup(draft.kind), draft.photoUri);
+          if (!isMounted) {
+            discardTemporaryPhoto(result.photo.uri);
+            return;
+          }
+          fields = result.fields;
+          photos = { ...previous, [draft.kind]: result.photo };
         }
         setPlate(fields.plate);
         setEntryDetails(fields.details);
-        setEntryPhotos({ ...previous, [draft.kind]: photo });
+        setEntryPhotos(photos);
         setEntryStep(draft.kind === 'plate' ? 0 : draft.kind === 'key' ? 1 : 3);
         setIsAddingVehicle(true);
       })
@@ -715,17 +724,16 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   const detailVisit = vehicles.find((vehicle) => vehicle.id === detailVisitId);
   const billingUnavailable = loadError ?? billingError ?? (isLoading ? 'Chargement du registre…' : null);
   const isEntryBusy = isSaving || takingKind !== null;
-  const canUseCloudRecognition = !!cloud;
   const normalizedPlate = normalizePlate(plate);
   const isValidPlate = /^[\p{L}\p{N}]{1,32}$/u.test(normalizedPlate);
   const isValidKey = validKey(normalizeReference(entryDetails.keyNumber));
   const isValidAisle = entryDetails.aisle === 'A' || entryDetails.aisle === 'B' || entryDetails.aisle === 'C';
   const validEntryDetails = validParkingPosition(entryDetails.keyNumber, entryDetails.aisle);
   const entryStepTitles = ['Plaque d’immatriculation', 'Numéro de clé', 'Allée / zone', 'Marque et modèle', 'Vérification'];
-  const pendingVehicleChoice = vehiclePhotoKinds.some((kind) => entryPhotos[kind]?.needsConfirmation);
+  const pendingMakeModelChoice = makeModelPhotoKinds.some((kind) => entryPhotos[kind]?.needsConfirmation);
   const canContinueEntry = entryStep === 0 ? isValidPlate && !entryPhotos.plate?.needsConfirmation
     : entryStep === 1 ? isValidKey && !entryPhotos.key?.needsConfirmation
-      : entryStep === 2 ? isValidAisle : !pendingVehicleChoice;
+      : entryStep === 2 ? isValidAisle : !pendingMakeModelChoice;
   const today = billingDate(now, true, billingTimeZone);
   const todayEntries = vehicles.filter((vehicle) => billingDate(vehicle.entryAt, vehicle.entryTimeKnown, vehicle.billingTimeZone) === today).length;
   const todayExits = historyVehicles.filter((vehicle) => vehicle.exitAt
@@ -866,13 +874,15 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   }
 
   function changeEntryDetails(next: DetailsForm) {
-    if (next.keyNumber !== entryDetails.keyNumber) removeEntryPhoto('key');
-    if (next.makeModel !== entryDetails.makeModel || next.model !== entryDetails.model) removeEntryPhoto('vehicle');
+    const changed: EntryPhotoKind[] = [];
+    if (next.keyNumber !== entryDetails.keyNumber) changed.push('key');
+    if (next.makeModel !== entryDetails.makeModel || next.model !== entryDetails.model) changed.push(...makeModelPhotoKinds);
+    if (changed.length) setEntryPhotos(clearPhotos(entryPhotos, changed));
     setEntryDetails(next);
   }
 
   async function processCapture(uri: string, kind: EntryPhotoKind, attempts: number) {
-    const previous = clearPhotoGroup(entryPhotos, kind, uri);
+    const previous = clearPhotos(entryPhotos, photoGroup(kind), uri);
     setEntryPhotos({ ...previous, [kind]: { uri, attempts, status: 'reading' } });
     const { fields, photo } = await processEntryPhoto({ plate, details: entryDetails }, kind, uri, attempts);
     setPlate(fields.plate);
@@ -938,7 +948,7 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
       if (preparedPhotoUri) await processCapture(preparedPhotoUri, kind, attempts);
     } catch (error) {
       if (captured && (kind === 'key' || kind === 'plate')) {
-        const previous = clearPhotoGroup(entryPhotos, kind);
+        const previous = clearPhotos(entryPhotos, [kind]);
         const failure = error instanceof EntryPhotoReadError ? error.reason : 'invalid';
         const { photo } = resolvePhoto({ plate, details: entryDetails }, kind, { detected: null, failure }, '', attempts);
         setEntryPhotos({ ...previous, [kind]: photo });
@@ -958,12 +968,12 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
   }
 
   function removeEntryPhoto(kind: EntryPhotoKind) {
-    setEntryPhotos(clearPhotoGroup(entryPhotos, kind));
+    setEntryPhotos(clearPhotos(entryPhotos, photoGroup(kind)));
   }
 
   function photoActions(kind: EntryPhotoKind) {
     return <EntryPhotoActions kind={kind} key={kind} photo={entryPhotos[kind]} busy={isEntryBusy}
-      autoReadAvailable={kind === 'plate' || kind === 'vehicle' ? canUseCloudRecognition : true}
+      autoReadAvailable={kind !== 'plate' || !!cloud}
       onTake={() => void takeEntryPhoto(kind)} onRetry={() => void retryEntryPhoto(kind)}
       current={currentPhotoValue({ plate, details: entryDetails }, kind)}
       onSelect={(value) => acceptSuggestion(kind, value)} onRemove={() => removeEntryPhoto(kind)} />;
@@ -1563,8 +1573,8 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
             {entryStep === 3 && <View style={styles.detailsFields}>
               <VehicleDetailsFields value={entryDetails} onChange={changeEntryDetails} disabled={isEntryBusy}
                 includeKey={false} includeAisle={false} includeMakeModel includeModel
-                makeModelActions={<View style={styles.vehiclePhotoActions}>
-                  {vehiclePhotoKinds.map(photoActions)}
+                makeModelActions={<View style={styles.makeModelPhotoActions}>
+                  {makeModelPhotoKinds.map(photoActions)}
                 </View>} />
             </View>}
 
@@ -1625,7 +1635,6 @@ function ParkingScreen({ cloud, profile, onSignOut }: {
 const photoHints: Record<EntryPhotoKind, string> = {
   plate: 'Cadre la plaque de face, sans reflet. Vérifie les caractères avant de continuer.',
   key: 'Centre le numéro seul et de face. Laisse une marge autour des chiffres.',
-  vehicle: 'Cadre un seul véhicule en entier, de trois quarts.',
   'vehicle-logo': 'Centre le logo de face et de près pour identifier la marque.',
   'vehicle-badge': 'Centre le texte du modèle ou de la marque. La marque choisie aide à lire un modèle court.',
 };
@@ -1647,11 +1656,9 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable, onTake, onRet
     'low-confidence': photo?.suggestions?.length ? 'Lecture incertaine. Vérifie la proposition ou reprends la photo.'
       : 'Lecture incertaine. Rapproche-toi, stabilise le téléphone et évite les reflets.',
     ambiguous: kind === 'plate' ? 'Plusieurs plaques détectées. Cadre uniquement celle du véhicule à enregistrer.'
-      : kind === 'vehicle' ? 'Plusieurs véhicules détectés. Cadre un seul véhicule.' : 'Plusieurs lectures sont possibles.',
-    'no-vehicle': 'Aucun véhicule reconnu. Essaie le logo puis le texte du modèle.',
+      : 'Plusieurs lectures sont possibles.',
     'no-logo': 'Logo non identifié. Essaie le texte de la marque ou choisis-la dans la liste.',
     'no-badge-text': 'Texte non reconnu. Choisis la marque puis cadre de près l’inscription du modèle.',
-    'model-unavailable': 'Le service ne fournit pas la marque et le modèle. Utilise le logo puis le texte du modèle.',
     'ocr-unavailable': Platform.OS === 'web' ? 'Impossible de charger le lecteur de texte. Vérifie ta connexion.'
       : 'Lecteur de texte indisponible. Vérifie que la dernière version de Parko est installée.',
     timeout: 'La lecture a pris trop de temps. Réessaie ou complète les champs manuellement.',
@@ -1662,8 +1669,7 @@ function EntryPhotoActions({ kind, photo, busy, autoReadAvailable, onTake, onRet
     : photo?.status === 'success' ? 'Lecture effectuée. Vérifie le champ prérempli.'
       : photo?.failure ? errorMessages[photo.failure] : 'La lecture diffère de ta saisie. Choisis la valeur à conserver.';
   if (!autoReadAvailable) {
-    return <Text style={styles.entryPhotoMessage}>{kind === 'vehicle'
-      ? 'En mode local, utilise le logo ou le texte du badge.' : errorMessages.unavailable}</Text>;
+    return <Text style={styles.entryPhotoMessage}>{errorMessages.unavailable}</Text>;
   }
   return (
     <View style={styles.entryPhotoActions}>
@@ -1855,7 +1861,7 @@ const styles = StyleSheet.create({
   vehicleActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   actionButton: { flexBasis: '46%', flexGrow: 1, justifyContent: 'center', minHeight: 44 },
   detailsFields: { marginTop: 14 },
-  vehiclePhotoActions: { gap: 8 },
+  makeModelPhotoActions: { gap: 8 },
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,

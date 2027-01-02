@@ -1,7 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { classifyPlateRecognitionResults } from '../_shared/plate-recognition-result.ts';
-import { classifyVehicleRecognitionResults, vehicleConfidenceThreshold } from '../_shared/vehicle-recognition-result.ts';
 
 const maxImageBytes = 3 * 1024 * 1024;
 const minimumConfidence = 0.8;
@@ -54,9 +53,10 @@ Deno.serve(async (request) => {
   }
   const image = form.get('image');
   const parkingId = form.get('parking_id');
+  // Older plate-only clients omit the task. Reject any other explicit request.
   const task = form.get('task') ?? 'plate';
+  if (task !== 'plate') return jsonResponse({ error: 'Seule la lecture de plaque est disponible.' }, 400);
   if (!(image instanceof File) || typeof parkingId !== 'string'
-    || (task !== 'plate' && task !== 'vehicle')
     || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(parkingId)) {
     return jsonResponse({ error: 'La photo ou le parking est invalide.' }, 400);
   }
@@ -83,13 +83,8 @@ Deno.serve(async (request) => {
     console.info(JSON.stringify({ event: 'recognition', task, reason, status, elapsedMs: Date.now() - start }));
   }
   const recognizerForm = new FormData();
-  recognizerForm.append('upload', image, task + '.jpg');
-  if (task === 'plate') {
-    recognizerForm.append('regions', 'fr');
-  } else {
-    recognizerForm.append('mmc', 'true');
-    recognizerForm.append('config', JSON.stringify({ detection_mode: 'vehicle' }));
-  }
+  recognizerForm.append('upload', image, 'plate.jpg');
+  recognizerForm.append('regions', 'fr');
 
   const signal = AbortSignal.timeout(10000);
   let response: Response;
@@ -119,9 +114,7 @@ Deno.serve(async (request) => {
     report(signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid-response' : 'connection', status);
     return jsonResponse({ error: 'Le service de reconnaissance est momentanément indisponible.' }, status);
   }
-  const decision = task === 'vehicle'
-    ? classifyVehicleRecognitionResults(results, vehicleConfidenceThreshold(Deno.env.get('VEHICLE_MIN_CONFIDENCE')))
-    : classifyPlateRecognitionResults(results, minimumConfidence);
+  const decision = classifyPlateRecognitionResults(results, minimumConfidence);
   report(decision.reason, response.status);
   return jsonResponse(decision);
 });

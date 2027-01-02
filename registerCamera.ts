@@ -8,9 +8,10 @@ import { readVehicleLogo } from './vehicleLogo';
 import { Platform } from 'react-native';
 import { cloudConfig } from './cloudRegister';
 import { photoDataUrlToBlob } from './photoBlob';
+import { photoSubjects } from './photoMetrics';
 import { detailsForm } from './vehicleDetails';
 import { registerStorageKey } from './registerEnvironment';
-import { extractPlate, readKeyTag, readVehicleBadge, vehicleValue, type PhotoResult, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos, type VehicleRecognition } from './entryOcr';
+import { extractPlate, readKeyTag, readVehicleBadge, type PhotoResult, type EntryPhoto, type EntryPhotoFailure, type EntryPhotoKind, type EntryPhotos } from './entryOcr';
 
 export const MAX_ENTRY_PHOTO_BYTES = 3 * 1024 * 1024;
 
@@ -42,21 +43,16 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
       font: '600 16px system-ui, sans-serif',
     });
     const title = document.createElement('h2');
-    const itemLabel = kind === 'plate' ? 'la plaque'
-      : kind === 'key' ? 'le numéro de clé'
-        : kind === 'vehicle' ? 'le véhicule entier' : kind === 'vehicle-logo' ? 'le logo' : 'le texte du badge';
-    title.textContent = `Photographier ${itemLabel}`;
+    title.textContent = `Photographier ${photoSubjects[kind]}`;
     Object.assign(title.style, { margin: '0 0 12px', fontSize: '20px' });
     const instruction = document.createElement('p');
     instruction.textContent = kind === 'plate'
       ? 'Rapproche-toi pour que la plaque remplisse le cadre, bien nette et sans reflet.'
-      : kind === 'vehicle'
-        ? 'Photographie le véhicule entier, de trois-quarts, avec une image nette et bien éclairée.'
-        : kind === 'vehicle-badge'
-          ? 'Centre le nom de la marque ou du modèle dans le cadre orange.'
-          : kind === 'vehicle-logo'
-            ? 'Centre le logo de face et remplis le carré, sans couper les bords.'
-            : 'Place uniquement le numéro de clé dans le cadre orange, bien à plat.';
+      : kind === 'vehicle-badge'
+        ? 'Centre le nom de la marque ou du modèle dans le cadre orange.'
+        : kind === 'vehicle-logo'
+          ? 'Centre le logo de face et remplis le carré, sans couper les bords.'
+          : 'Place uniquement le numéro de clé dans le cadre orange, bien à plat.';
     Object.assign(instruction.style, { margin: '0 0 14px', color: '#555', fontWeight: '400' });
     const video = document.createElement('video');
     video.autoplay = true;
@@ -69,27 +65,23 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
     const videoFrame = document.createElement('div');
     Object.assign(videoFrame.style, { position: 'relative', width: '100%', overflow: 'hidden' });
     videoFrame.append(video);
-    let cleanupGuide: (() => void) | undefined;
-    if (kind !== 'vehicle') {
-      const guide = document.createElement('div');
-      Object.assign(guide.style, {
-        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
-        border: '3px solid #ff8018', borderRadius: '10px', boxSizing: 'border-box',
-        boxShadow: '0 0 0 999px rgba(0,0,0,.22)', pointerEvents: 'none',
-      });
-      const positionGuide = () => {
-        if (!video.videoWidth || !video.videoHeight) return;
-        const scale = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
-        const frame = photoFrame(video.videoWidth, video.videoHeight, kind);
-        guide.style.width = Math.round(frame.width * scale) + 'px';
-        guide.style.height = Math.round(frame.height * scale) + 'px';
-      };
-      video.addEventListener('resize', positionGuide);
-      video.addEventListener('loadedmetadata', positionGuide);
-      window.addEventListener('resize', positionGuide);
-      cleanupGuide = () => window.removeEventListener('resize', positionGuide);
-      videoFrame.append(guide);
-    }
+    const guide = document.createElement('div');
+    Object.assign(guide.style, {
+      position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+      border: '3px solid #ff8018', borderRadius: '10px', boxSizing: 'border-box',
+      boxShadow: '0 0 0 999px rgba(0,0,0,.22)', pointerEvents: 'none',
+    });
+    const positionGuide = () => {
+      if (!video.videoWidth || !video.videoHeight) return;
+      const scale = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
+      const frame = photoFrame(video.videoWidth, video.videoHeight, kind);
+      guide.style.width = Math.round(frame.width * scale) + 'px';
+      guide.style.height = Math.round(frame.height * scale) + 'px';
+    };
+    video.addEventListener('resize', positionGuide);
+    video.addEventListener('loadedmetadata', positionGuide);
+    window.addEventListener('resize', positionGuide);
+    videoFrame.append(guide);
     const actions = document.createElement('div');
     Object.assign(actions.style, { display: 'flex', gap: '12px', marginTop: '16px' });
     const buttonStyle = {
@@ -115,7 +107,7 @@ export function captureWebCameraPhoto(kind: EntryPhotoKind) {
     const finish = (photo: string | null, error?: Error) => {
       if (finished) return;
       finished = true;
-      cleanupGuide?.();
+      window.removeEventListener('resize', positionGuide);
       stream?.getTracks().forEach((track) => track.stop());
       video.pause();
       video.srcObject = null;
@@ -283,9 +275,9 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind, sel
     return readLocalPhoto(photoUri, kind, selectedMake);
   }
 
-  const label = kind === 'plate' ? 'la plaque' : 'la marque et le modèle';
+  if (kind !== 'plate') throw new EntryPhotoReadError('invalid', 'Ce type de photo n’est pas pris en charge.');
   if (!cloudConfig) {
-    throw new EntryPhotoReadError('unavailable', `La lecture automatique de ${label} est désactivée en mode hors ligne. Saisis les informations manuellement ou reconnecte-toi au registre partagé.`);
+    throw new EntryPhotoReadError('unavailable', 'La lecture automatique de la plaque est désactivée en mode hors ligne. Saisis la plaque manuellement ou reconnecte-toi au registre partagé.');
   }
   if (cloudConfig === 'invalid') {
     throw new EntryPhotoReadError('unavailable', 'La configuration du registre partagé est invalide. La saisie manuelle reste disponible.');
@@ -303,14 +295,14 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind, sel
       // Expo fetch serializes File.bytes() directly. RN Blob cannot wrap an ArrayBuffer.
       : new File(photoUri);
   } catch {
-    throw new EntryPhotoReadError('invalid', `La photo temporaire est inaccessible. Reprends-la ou saisis ${label} manuellement.`);
+    throw new EntryPhotoReadError('invalid', 'La photo temporaire est inaccessible. Reprends-la ou saisis la plaque manuellement.');
   }
   if (!blob.type.startsWith('image/')) throw new EntryPhotoReadError('invalid', 'Le fichier temporaire n’est pas une image valide. Reprends la photo.');
   if (!blob.size) throw new EntryPhotoReadError('invalid', 'La photo est vide ou invalide. Reprends-la.');
   if (blob.size > MAX_ENTRY_PHOTO_BYTES) throw new EntryPhotoReadError('too-large', 'La photo dépasse la limite de 3 Mo. Rapproche-toi du sujet et reprends-la.');
 
   const body = new FormData();
-  body.append('image', blob, kind === 'vehicle' ? 'vehicle.jpg' : 'plate.jpg');
+  body.append('image', blob, 'plate.jpg');
   body.append('parking_id', cloudConfig.parkingId);
   body.append('task', kind);
   const { data, error } = await cloudConfig.client.functions.invoke('recognize-plate', { body, timeout: 16000 });
@@ -323,24 +315,11 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind, sel
     }
     if (status === 413) throw new EntryPhotoReadError('too-large', 'Le serveur a refusé cette photo car elle dépasse la taille autorisée. Reprends-la.');
     if (status === 404 || (status && status >= 500)) {
-      throw new EntryPhotoReadError('service', `Le service de lecture de ${label} est indisponible ou non déployé. Tu peux réessayer avec cette photo.`);
+      throw new EntryPhotoReadError('service', 'Le service de lecture de plaque est indisponible ou non déployé. Tu peux réessayer avec cette photo.');
     }
     throw new EntryPhotoReadError('connection', 'Impossible de joindre le service de lecture. Vérifie le réseau puis réessaie avec cette photo.');
   }
   if (data?.reason === 'provider-access') return { detected: null, failure: 'provider-access' };
-  if (kind === 'vehicle') {
-    if (data?.reason === 'low-confidence') {
-      const suggestions = Array.isArray(data.suggestions) ? data.suggestions.slice(0, 3)
-        .map((item: VehicleRecognition) => vehicleValue(item?.makeModel, item?.model)).filter(Boolean) : [];
-      return { detected: null, failure: 'low-confidence', suggestions };
-    }
-    if (['model-unavailable', 'no-vehicle', 'ambiguous'].includes(data?.reason)) {
-      return { detected: null, failure: data.reason };
-    }
-    const detected = vehicleValue(data?.makeModel, data?.model);
-    if (!detected || data.reason !== 'recognized') return { detected: null, failure: 'service' };
-    return { detected };
-  }
 
   const plate = data && typeof data.plate === 'string' ? data.plate : null;
   if (data?.error) throw new EntryPhotoReadError('service', 'Le service de lecture a refusé la demande. Tu peux réessayer ou saisir la plaque manuellement.');
@@ -357,6 +336,10 @@ export async function readEntryPhoto(photoUri: string, kind: EntryPhotoKind, sel
   return plate ? { detected: plate } : { detected: null, failure: 'no-plate' };
 }
 
+function isEntryPhotoKind(value: unknown): value is EntryPhotoKind {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(photoSubjects, value);
+}
+
 export async function recoverCameraDraft() {
   const draft = await AsyncStorage.getItem(CAMERA_DRAFT_KEY);
   const result = await ImagePicker.getPendingResultAsync();
@@ -366,15 +349,23 @@ export async function recoverCameraDraft() {
   const asset = result?.assets?.[0];
   if (!asset) return null;
   const saved = draft === 'pending-photo' ? '' : JSON.parse(draft);
-  return {
+  const cached: Record<string, EntryPhoto> = saved?.photos ?? {};
+  const photos: EntryPhotos = {};
+  for (const [key, photo] of Object.entries(cached)) {
+    if (isEntryPhotoKind(key)) photos[key] = photo;
+    else discardTemporaryPhoto(photo?.uri ?? null);
+  }
+  const restored = {
     previousPlate: typeof saved === 'string' ? saved : saved.plate,
     details: typeof saved === 'string' ? detailsForm() : { ...detailsForm(saved.details), ...(typeof saved.details?.model === 'string' && { model: saved.details.model }) },
-    kind: saved?.kind === 'key' ? 'key' as const
-      : saved?.kind === 'vehicle' ? 'vehicle' as const
-        : saved?.kind === 'vehicle-logo' ? 'vehicle-logo' as const
-          : saved?.kind === 'vehicle-badge' ? 'vehicle-badge' as const : 'plate' as const,
     attempts: Number.isInteger(saved?.attempts) ? Math.min(99, Math.max(1, saved.attempts)) : 1,
-    photos: (saved?.photos ?? {}) as EntryPhotos,
-    photoUri: await preparePhoto(asset),
+    photos,
   };
+  // Only legacy plate drafts lack a kind. Never upload a retired capture as a plate.
+  const kind: unknown = saved?.kind ?? 'plate';
+  if (!isEntryPhotoKind(kind)) {
+    discardTemporaryPhoto(asset.uri);
+    return { ...restored, kind: null, photoUri: null };
+  }
+  return { ...restored, kind, photoUri: await preparePhoto(asset) };
 }

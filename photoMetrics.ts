@@ -1,8 +1,8 @@
 import type { EntryPhoto, EntryPhotoKind } from './entryOcr';
 
 export const photoSubjects: Record<EntryPhotoKind, string> = {
-  plate: 'la plaque', key: 'le numéro de clé', vehicle: 'le véhicule entier',
-  'vehicle-logo': 'le logo', 'vehicle-badge': 'le texte du badge',
+  plate: 'la plaque', key: 'le numéro de clé',
+  'vehicle-logo': 'le logo', 'vehicle-badge': 'le texte de la marque ou du modèle',
 };
 
 // Aggregate counters in memory only. Never record OCR text, images or identifiers.

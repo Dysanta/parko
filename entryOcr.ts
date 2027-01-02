@@ -1,10 +1,10 @@
 import { validKey, VEHICLE_MAKES } from './vehicleDetails';
 import { VEHICLE_CATALOG } from './vehicleCatalog';
 
-export type EntryPhotoKind = 'plate' | 'key' | 'vehicle' | 'vehicle-logo' | 'vehicle-badge';
+export type EntryPhotoKind = 'plate' | 'key' | 'vehicle-logo' | 'vehicle-badge';
 export type StoredEntryPhotoKind = 'plate' | 'key';
 export type EntryPhotoFailure = 'unavailable' | 'too-large' | 'connection' | 'access' | 'service' | 'invalid'
-  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-vehicle' | 'no-badge-text' | 'model-unavailable'
+  | 'no-plate' | 'low-confidence' | 'ambiguous' | 'no-badge-text'
   | 'no-logo' | 'no-key' | 'ocr-unavailable' | 'timeout' | 'rate-limit' | 'provider-access';
 export type EntryPhoto = {
   uri: string | null;
@@ -109,14 +109,6 @@ function indexModels() {
 
 export function canonicalMake(name: string) {
   return makes.get(catalogText(name)) ?? name.trim();
-}
-
-export function vehicleValue(make: unknown, model: unknown): VehicleRecognition | null {
-  if (typeof make !== 'string' || (model != null && typeof model !== 'string')) return null;
-  const makeModel = canonicalMake(make);
-  const value = model?.trim() || null;
-  if (!makeModel || [makeModel, value].filter(Boolean).join(' · ').length > 100) return null;
-  return { makeModel, model: value };
 }
 
 export function readVehicleBadge(text: string, selectedMake = '', logoOnly = false): PhotoResult {

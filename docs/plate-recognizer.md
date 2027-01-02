@@ -6,18 +6,18 @@
 | --- | --- | --- |
 | Plaque | Une plaque de face, lisible et sans reflet | Supabase puis Plate Recognizer |
 | Numéro de clé | Centrer uniquement le numéro, avec une marge autour des chiffres | Lecture de texte sur l’appareil |
-| Véhicule entier | Un seul véhicule de trois quarts | Supabase puis Plate Recognizer avec l’option MMC |
 | Logo | Un emblème centré, vu de face et occupant presque tout le carré | Comparaison des contours sur l’appareil puis recherche du nom inscrit si nécessaire |
-| Texte du badge | Centrer le modèle ou la marque, sans reflets | Lecture sur l’appareil et rapprochement avec le catalogue embarqué |
+| Texte de la marque | Centrer le nom du constructeur, sans reflets | Lecture sur l’appareil et recherche dans le catalogue embarqué |
+| Texte du modèle | Centrer le nom ou le numéro du modèle | Lecture sur l’appareil avec prise en compte de la marque choisie |
 
 Sur le Web, le cadre orange correspond à la zone de lecture initiale des clés, logos et badges. Sur Android et iOS, centrer le sujet dans l’appareil photo système. Parko effectue ensuite un recadrage central. Pour les clés et les inscriptions, une seconde lecture utilise l’image complète si la première ne fournit aucun résultat utilisable. Une dernière tentative sur les chiffres contrastés peut proposer une clé à confirmer. La lecture repose sur ML Kit sur Android, Vision sur iOS et Tesseract.js dans le navigateur. Le navigateur doit pouvoir charger le moteur et ses données depuis jsDelivr.
 
-Le logo ne renseigne que la marque. Pour ajouter un modèle, photographier ensuite le texte du badge. Par exemple, après avoir choisi Peugeot, la lecture de « 208 » complète le modèle. Sans marque connue, plusieurs correspondances peuvent être proposées. En cas de conflit, choisir la proposition ou conserver la saisie. Vérifier les zéros initiaux et les caractères proches comme O et 0. Une reprise de clé illisible demande de confirmer la valeur précédente ou de la corriger.
+À l’étape **Marque et modèle**, **Photographier le logo** renseigne la marque. Le bouton **Photographier le texte de la marque ou du modèle** permet de lire les deux inscriptions ensemble ou l’une après l’autre. Par exemple, après avoir choisi Peugeot, la lecture de « 208 » complète le modèle. Sans marque connue, plusieurs correspondances peuvent être proposées. En cas de conflit, choisir la proposition ou conserver la saisie. Vérifier les zéros initiaux et les caractères proches comme O et 0. Une reprise de clé illisible demande de confirmer la valeur précédente ou de la corriger.
 
 ## Où passent les données
 
 - Les photos des clés, des logos et des badges restent sur l’appareil. Elles ne sont pas envoyées à la fonction Supabase.
-- Les photos de plaques et de véhicules circulent en mémoire via la fonction `recognize-plate`. La fonction contrôle la session, le rôle et l’accès au parking avant d’appeler le fournisseur. Elle ne crée ni enregistrement photo ni objet Storage.
+- Seules les photos prises pour lire la plaque transitent par la fonction `recognize-plate`. Elle contrôle la session, le rôle et l’accès au parking avant d’appeler le fournisseur. Elle ne crée ni enregistrement photo ni objet Storage.
 - Les nouveaux séjours ont des champs photo vides dans le registre local et des indicateurs photo à `false` dans Supabase. Les données historiques restent inchangées.
 - Une fois la lecture terminée, Parko libère la référence Web et tente de supprimer les fichiers de cache mobiles. Une erreur récupérable peut laisser la photo disponible pour réessayer jusqu’au remplacement, au retrait ou à la fermeture de la fiche. Une interruption brutale peut laisser des fichiers dans le cache du système. Android enregistre temporairement les champs du brouillon et les références de cache pour reprendre après la caméra.
 - Vérifier séparément les conditions de traitement et de conservation de Plate Recognizer pour les photos envoyées au service. Le jeton du fournisseur reste dans les secrets de la fonction.
@@ -25,9 +25,8 @@ Le logo ne renseigne que la marque. Pour ajouter un modèle, photographier ensui
 ## Préparer la prévisualisation
 
 1. Dans [Supabase de test](https://supabase.com/dashboard/project/ctwmoatvtiwobaobmjsl/functions), ouvrir **Edge Functions → Secrets** et vérifier la présence de `PLATE_RECOGNIZER_API_TOKEN`. Utiliser un jeton de test. Ne jamais placer de secret dans une variable `EXPO_PUBLIC_*` ni dans Git.
-2. Vérifier l’option **MMC** du compte Snapshot associé au jeton. La [documentation Plate Recognizer](https://guides.platerecognizer.com/docs/snapshot/faq/) décrit son activation. Le paramètre `mmc=true` sollicite cette option. Le [mode véhicule](https://api.platerecognizer.com/v1/api-reference/) demande aussi les véhicules sans plaque visible. Si le fournisseur ne fournit aucune marque, utiliser le logo puis le texte du modèle.
-3. Utiliser un compte Supabase autorisé sur le projet de test. Pour le CLI 3.8.0, le jeton de gestion doit disposer de `edge_functions_read` et `edge_functions_write` sur la cible. En cas de 403, vérifier la portée du jeton et le projet autorisé. Si le jeton a changé, actualiser la connexion locale avec `npx supabase@3.8.0 login` ou la variable secrète `SUPABASE_ACCESS_TOKEN` de l’environnement.
-4. À la racine de Parko, vérifier puis déployer uniquement la fonction de test. Les commandes ciblent explicitement le projet afin de ne pas dépendre du lien Supabase local.
+2. Utiliser un compte Supabase autorisé sur le projet de test. Pour le CLI 3.8.0, le jeton de gestion doit disposer de `edge_functions_read` et `edge_functions_write` sur la cible. En cas de 403, vérifier la portée du jeton et le projet autorisé. Si le jeton a changé, actualiser la connexion locale avec `npx supabase@3.8.0 login` ou la variable secrète `SUPABASE_ACCESS_TOKEN` de l’environnement.
+3. À la racine de Parko, vérifier puis déployer uniquement la fonction de test. Les commandes ciblent explicitement le projet afin de ne pas dépendre du lien Supabase local.
 
 ```bash
 npm run lint
@@ -53,29 +52,29 @@ Effectuer les mêmes essais dans Chrome, Safari, l’application Android et l’
 
 | Essai | Résultat à vérifier |
 | --- | --- |
+| Plaque unique, puis plusieurs plaques dans le cadre | Numéro prérempli si la plaque est lisible, nouvelle prise demandée en cas d’ambiguïté |
 | Clé 007, étiquette N° 02, clé alphanumérique et plusieurs lignes | Valeur exacte, y compris les zéros, ou proposition à vérifier |
 | Deux numéros, reflet, bougé, numéro hors centre | Aucune validation silencieuse d’une lecture incertaine |
 | Remplacer 007 par 276 ou par une photo illisible | Choix explicite ou correction avant de continuer |
 | Logo seul, puis inscription, puis nouvelle photo du même logo | Modèle conservé, marque cohérente |
-| Véhicule sans plaque visible, deux voitures ou option MMC absente | Réponse exploitable ou indication pour cadrer à nouveau et utiliser les parcours locaux |
+| Texte « Peugeot », puis « 208 » | Marque et modèle complétés sans appel à la fonction Supabase |
 | Retour caméra après interruption Android, annulation et réseau coupé | Aucune perte de modèle, saisie manuelle disponible, nouvelle tentative possible |
 | Enregistrement puis consultation d’un séjour | Champs attendus et aucun nouveau fichier dans le bucket `parko-plates` |
 | Compte sans accès au parking | Demande de lecture refusée avant transmission au fournisseur |
 
 Dans **Mon profil → Statistiques de lecture des photos**, consulter les totaux en mémoire sur l’appareil depuis l’ouverture de l’application. Les préremplissages comptent les lectures automatiques. Pour estimer leur exactitude, comparer chaque résultat à la valeur réelle avant correction. Relever par support le nombre de lectures exactes, de propositions, d’erreurs et le temps de réponse. Les objectifs de 98 % pour les clés, 95 % pour les marques, 90 % pour les modèles et de moins de trois secondes demandent une mesure sur des photos représentatives.
 
-Dans **Supabase → Edge Functions → recognize-plate → Logs**, les événements applicatifs `recognition` indiquent la tâche, le motif, le statut du fournisseur et la durée en millisecondes. Un statut HTTP 200 peut correspondre à une lecture incertaine. Aucun texte reconnu et aucune photo ne figurent dans ces événements.
+Dans **Supabase → Edge Functions → recognize-plate → Logs**, les événements applicatifs `recognition` concernent uniquement la lecture de plaques. Ils indiquent le motif, le statut du fournisseur et la durée en millisecondes. Un statut HTTP 200 peut correspondre à une lecture incertaine. Aucun texte reconnu et aucune photo ne figurent dans ces événements.
 
 | Motif | Action |
 | --- | --- |
 | `provider-access` | Vérifier le jeton Snapshot et les permissions du fournisseur |
-| `model-unavailable` | Vérifier l’option MMC et le format renvoyé par le service |
 | `rate-limit` | Vérifier le quota et patienter |
-| `no-vehicle` ou `ambiguous` | Cadrer un seul véhicule |
-| `low-confidence` | Confirmer une proposition ou refaire la photo |
+| `no-plate` ou `ambiguous` | Cadrer une seule plaque de face |
+| `low-confidence` | Refaire la photo ou saisir la plaque manuellement |
 | `timeout`, `connection` ou `provider-error` | Vérifier le réseau et la disponibilité du service |
 
-Le seuil par défaut est de 0,8. `VEHICLE_MIN_CONFIDENCE` ajuste uniquement le seuil du véhicule dans l’environnement de la fonction, après évaluation sur des photos réelles. Un écart inférieur à 0,1 entre les deux meilleures prédictions nécessite une vérification. Le seuil des plaques reste fixé à 0,8.
+Le préremplissage exige une seule plaque distincte avec un score de confiance supérieur ou égal à 0,8.
 
 ## Publication après validation
 
